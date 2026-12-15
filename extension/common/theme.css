@@ -1,0 +1,159 @@
+/* SideSavant shared foundation.
+   Type is bundled (MV3 forbids remote fonts): Timeless Serif for voice,
+   Timeless Sans for interface text. The palette is SubQ's warm paper-and-ink
+   system with the blue and orange used as accents, never as a gradient. */
+
+@font-face {
+  font-family: 'Timeless Serif';
+  src: url('../fonts/TimelessSerifVF.woff2') format('woff2');
+  font-weight: 200 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Timeless Serif';
+  src: url('../fonts/TimelessSerifItalicVF.woff2') format('woff2');
+  font-weight: 200 900;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Timeless Sans';
+  src: url('../fonts/TimelessSansVF.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+
+  --paper: #faf9f6;
+  --paper-2: #f4f1ec;
+  --cream: #f0ede8;
+  --card: #ffffff;
+  --ink: #141311;
+  --ink-2: #2a2724;
+  --ink-3: #3a3733;
+  --muted: #6b6760;
+  --soft: #716c65;
+  --faint: #6f6a63;
+  --line: #d8d2c9;
+  --line-soft: #e8e3db;
+  --blue: #0834bc;
+  --blue-ink: #2f4a9e;
+  --blue-tint: #e8ecfa;
+  --orange: #d0582f;
+  --rust: #a8442b;
+  --green: #4a7a3a;
+  --yellow: #f2dc5d;
+
+  --serif: 'Timeless Serif', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
+  --sans: 'Timeless Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --shadow-card: 0 1px 2px rgba(20, 19, 17, .04), 0 8px 24px rgba(20, 19, 17, .06);
+  --shadow-float: 0 2px 6px rgba(20, 19, 17, .06), 0 24px 60px rgba(20, 19, 17, .14);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+a {
+  color: inherit;
+  text-decoration-color: var(--line);
+  text-underline-offset: 3px;
+}
+
+a:hover {
+  text-decoration-color: currentColor;
+}
+
+::selection {
+  background: var(--yellow);
+  color: var(--ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--faint);
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.serif {
+  font-family: var(--serif);
+}
+
+.italic {
+  font-style: italic;
+}
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

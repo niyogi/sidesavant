@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SideSavant</title>
+  <link rel="stylesheet" href="../common/theme.css">
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand" aria-label="SideSavant">
+        <span class="brand-mark" aria-hidden="true">S</span>
+        <span class="brand-name">Side<em>Savant</em></span>
+      </div>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="settings-btn" type="button" title="Settings" aria-label="Settings" aria-haspopup="dialog" aria-controls="settings-sheet" aria-expanded="false">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+            <path d="M2.5 5h11M2.5 11h11"/>
+            <circle cx="6" cy="5" r="1.6" fill="currentColor"/>
+            <circle cx="10.5" cy="11" r="1.6" fill="currentColor"/>
+          </svg>
+        </button>
+        <button class="icon-btn" id="close-btn" type="button" title="Close panel (Esc)" aria-label="Close panel">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="page-strip" id="page-strip">
+      <span class="page-glyph" aria-hidden="true">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3.5 1.8h6l3 3v9.4h-9z"/>
+          <path d="M9.5 1.8v3h3M5.6 8h4.8M5.6 10.4h3.4"/>
+        </svg>
+      </span>
+      <div class="page-strip-text">
+        <div class="page-title" id="page-title">This page</div>
+        <div class="page-domain" id="page-domain"></div>
+      </div>
+      <span class="context-badge" id="context-badge" hidden></span>
+    </div>
+
+    <div class="chips" id="chips" role="group" aria-label="Quick actions">
+      <button class="chip" type="button" data-action="strip-ads" title="SubQ Snap finds the ads and removes them">
+        <svg class="chip-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true">
+          <rect x="2.2" y="3" width="11.6" height="10" rx="1.4"/>
+          <path d="M3.4 11.2L11.6 4.8M5.2 3l7.4 10"/>
+        </svg>
+        <span class="chip-label">Strip ads</span>
+      </button>
+      <button class="chip" type="button" data-action="summarize">
+        <svg class="chip-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true">
+          <path d="M2.8 4h10.4M2.8 7h10.4M2.8 10h7M2.8 13h5"/>
+        </svg>
+        <span class="chip-label">Summarize</span>
+      </button>
+      <button class="chip" type="button" data-action="selection" id="selection-chip">
+        <svg class="chip-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true">
+          <path d="M4.4 2.2H2.6v2.4M11.6 2.2h1.8v2.4M4.4 13.8H2.6v-2.4M11.6 13.8h1.8v-2.4"/>
+          <path d="M8 5.2v5.6M6.2 10.8h3.6"/>
+        </svg>
+        <span class="chip-label">Ask selection</span>
+      </button>
+    </div>
+
+    <main class="chat" id="chat">
+      <section class="empty" id="empty">
+        <h1 class="empty-title">Ask this page<br><em>anything.</em></h1>
+        <p class="empty-sub">SideSavant reads the page beside you. Every tab keeps its own conversation.</p>
+        <div class="suggestions" id="suggestions">
+          <button class="suggestion" type="button" data-prompt="Give me the gist of this page in a few sentences.">
+            <span>Give me the gist of this page</span><span class="suggestion-arrow" aria-hidden="true">→</span>
+          </button>
+          <button class="suggestion" type="button" data-prompt="What is the strongest claim on this page, and what evidence does it actually offer?">
+            <span>What is the strongest claim here?</span><span class="suggestion-arrow" aria-hidden="true">→</span>
+          </button>
+          <button class="suggestion" type="button" data-prompt="What would a careful reader want to double-check on this page?">
+            <span>What should I double-check?</span><span class="suggestion-arrow" aria-hidden="true">→</span>
+          </button>
+        </div>
+      </section>
+      <div class="messages" id="messages"></div>
+    </main>
+
+    <div class="notice" id="notice" hidden>
+      <span id="notice-text" aria-live="polite"></span>
+      <button class="notice-action" id="notice-action" type="button" hidden></button>
+      <button class="notice-dismiss" id="notice-dismiss" type="button" aria-label="Dismiss">×</button>
+    </div>
+
+    <footer class="composer-wrap">
+      <div class="attachments" id="attachments" hidden></div>
+      <form class="composer" id="composer">
+        <label class="visually-hidden" for="input">Message SideSavant</label>
+        <textarea id="input" rows="1" placeholder="Message SideSavant…" autocomplete="off" spellcheck="true"></textarea>
+        <div class="composer-row">
+          <div class="composer-left">
+            <button class="attach-btn" type="button" id="attach-btn" title="Attach a file" aria-label="Attach a file">
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10.9 5.1L6.2 9.8a1.7 1.7 0 002.4 2.4l4.9-4.9a3.1 3.1 0 00-4.4-4.4L3.9 8.1a4.4 4.4 0 006.2 6.2l3.6-3.6"/>
+              </svg>
+            </button>
+            <input id="file-input" type="file" hidden multiple accept=".txt,.md,.markdown,.json,.csv,.tsv,.xml,.html,.htm,.yaml,.yml,.toml,.log,.js,.ts,.jsx,.tsx,.css,.py,.rb,.go,.rs,.java,.c,.h,.cpp,.sh,.sql,image/png,image/jpeg,image/webp,image/gif">
+            <span class="model-note" title="Text and decisions run on your SubQ key">Savant</span>
+          </div>
+          <div class="composer-right">
+            <button class="send stop" type="button" id="stop-btn" aria-label="Stop" title="Stop" hidden>
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.2"/></svg>
+            </button>
+            <button class="send" type="submit" id="send-btn" aria-label="Send" title="Send">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 12.5V3.5M4.2 7.3L8 3.5l3.8 3.8"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </form>
+      <div class="fineprint">Enter to send · Shift+Enter for a line · Esc to close</div>
+    </footer>
+    <div class="visually-hidden" id="sr-status" role="status" aria-live="polite"></div>
+  </div>
+
+  <div class="sheet-backdrop" id="settings-backdrop" hidden></div>
+  <section class="sheet" id="settings-sheet" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="settings-title" inert>
+    <header class="sheet-head">
+      <h2 class="sheet-title" id="settings-title">Settings</h2>
+      <button class="icon-btn" id="settings-close" type="button" aria-label="Close settings">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </header>
+
+    <div class="sheet-body">
+      <div class="field-block">
+        <label class="field-label" for="api-key">SubQ API key</label>
+        <p class="field-help">Create one at <a href="https://console.subq.ai" target="_blank" rel="noreferrer">console.subq.ai</a>. The key stays in this browser, in <code>chrome.storage.local</code>.</p>
+        <div class="key-row">
+          <input class="text-input" id="api-key" type="password" placeholder="sk-proj-…" autocomplete="off" spellcheck="false">
+          <button class="ghost-btn" id="reveal-key" type="button" aria-label="Show API key">Show</button>
+        </div>
+        <div class="key-actions">
+          <button class="primary-btn" id="save-key" type="button">Save key</button>
+          <span class="save-status" id="save-status" role="status"></span>
+        </div>
+      </div>
+
+      <div class="rule"></div>
+
+      <div class="model-block">
+        <div class="model-row"><span>Conversation</span><span class="model-name">SubQ Savant <span class="model-version">1.4</span></span></div>
+        <div class="model-row"><span>Quick actions</span><span class="model-name">SubQ Snap <span class="model-version">1.3</span></span></div>
+        <div class="model-row"><span>Endpoint</span><span class="model-name mono">api.subq.ai</span></div>
+      </div>
+
+      <div class="rule"></div>
+
+      <div class="sheet-links">
+        <a class="text-link" href="https://console.subq.ai" target="_blank" rel="noreferrer">Open the SubQ console <span aria-hidden="true">↗</span></a>
+        <a class="text-link" href="https://subq.ai" target="_blank" rel="noreferrer">About Subquadratic <span aria-hidden="true">↗</span></a>
+        <button class="text-link" id="open-welcome" type="button">Open the welcome page <span aria-hidden="true">→</span></button>
+      </div>
+
+      <p class="shortcut-note">Press <kbd>⌥</kbd><kbd>S</kbd> (or <kbd>Alt</kbd><kbd>S</kbd>) on any page to open or close the panel.</p>
+    </div>
+  </section>
+
+  <div class="toast-wrap" id="toast-wrap" aria-live="polite"></div>
+
+  <script src="vendor/marked.min.js"></script>
+  <script src="vendor/purify.min.js"></script>
+  <script src="api.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>
