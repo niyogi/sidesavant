@@ -25,7 +25,9 @@
   const MIN_WIDTH = 340;
   const MAX_WIDTH = 720;
   const WIDTH_KEY = 'sidesavant:panelWidth';
-  const MAX_CONTEXT_CHARS = 120000;
+  // One page may use the whole per-source budget; the shared constant lives in
+  // common/context.js so the panel, the Stack and the harvest agree.
+  const MAX_CONTEXT_CHARS = (window.SideSavantContext && window.SideSavantContext.PER_SOURCE_MAX_CHARS) || 1000000;
   const MAX_AD_CANDIDATES = 60;
   const CHANNEL = 'sidesavant';
   const EXT_ORIGIN = (() => {
@@ -124,78 +126,296 @@
 
   // ── Readable page text ────────────────────────────────────────────────────
   // Walk the live DOM so visibility (display / visibility / opacity) is honest,
-  // stop at chrome-like regions, and keep block boundaries as newlines. The
-  // result is what Savant reads when the user asks about "this page".
+  // keep block boundaries and a little structure, and score blocks so a budget
+  // drops whole low-value blocks (nav, footers, link farms) instead of cutting
+  // the page in half. document.body is always the root: a short <main> beside a
+  // long article must not hide the rest of the page.
 
   const SKIP_TAGS = new Set([
     'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS', 'IFRAME',
     'VIDEO', 'AUDIO', 'INPUT', 'BUTTON', 'SELECT', 'TEXTAREA', 'LINK', 'META',
   ]);
-  const BLOCK_TAGS = /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|FOOTER|ASIDE|NAV|UL|OL|LI|BLOCKQUOTE|PRE|H[1-6]|TABLE|TR|TD|TH|FIGURE|FIGCAPTION|FORM|LABEL|DT|DD|HR)$/;
+  const BLOCK_TAGS = /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|FOOTER|ASIDE|NAV|UL|OL|LI|BLOCKQUOTE|PRE|H[1-6]|TABLE|THEAD|TBODY|TFOOT|TR|TD|TH|CAPTION|FIGURE|FIGCAPTION|FORM|FIELDSET|LEGEND|LABEL|DT|DD|HR|ADDRESS|DETAILS|SUMMARY|DIALOG)$/;
+  const BOILERPLATE_SELECTOR = 'nav, header, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"], [role="complementary"], form[role="search"]';
+  const MAIN_SELECTOR = 'main, article, [role="main"]';
+  const READABLE_TIME_MS = 2000;
+  const READABLE_MAX_ELEMENTS = 60000;
+  const BOILERPLATE_PENALTY = 200;
+  const MAIN_BONUS = 80;
 
-  function readableText() {
-    const preferred = document.querySelector('main, article, [role="main"]');
-    const root = preferred && preferred.innerText && preferred.innerText.trim().length > 400
-      ? preferred
-      : document.body;
-    if (!root) return '';
-    const out = [];
-    let visited = 0;
-    let chars = 0;
-    const LIMIT = 60000;
-
-    const push = (value) => {
-      out.push(value);
-      chars += value.length;
-    };
-
-    const walk = (node) => {
-      if (visited > LIMIT || chars > MAX_CONTEXT_CHARS * 1.2) return;
-      if (node.nodeType === Node.TEXT_NODE) {
-        const text = String(node.nodeValue || '').replace(/\s+/g, ' ').trim();
-        if (text) push(text);
-        return;
-      }
-      if (node.nodeType !== Node.ELEMENT_NODE) return;
-      visited += 1;
-      const el = node;
-      if (SKIP_TAGS.has(el.tagName)) return;
-      if (el.getAttribute('aria-hidden') === 'true') return;
-      if (el === host) return;
-      let cs;
-      try {
-        cs = getComputedStyle(el);
-      } catch (_) {
-        cs = null;
-      }
-      if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0)) return;
-      const block = BLOCK_TAGS.test(el.tagName);
-      if (block) push('\n');
-      for (const child of el.childNodes) walk(child);
-      if (block) push('\n');
-    };
-
-    walk(root);
-    return out
-      .join(' ')
-      .replace(/[ \t]+/g, ' ')
-      .replace(/ ?\n ?/g, '\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim()
-      .slice(0, MAX_CONTEXT_CHARS);
+  function nowMs() {
+    return typeof performance !== 'undefined' && performance && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
   }
 
-  function contextPayload(withText) {
+  function readableText(limit) {
+    const started = nowMs();
+    const elapsed = () => Math.round(nowMs() - started);
+    const asked = limit == null ? MAX_CONTEXT_CHARS : Number(limit);
+    const cap = Math.max(0, Math.floor(Number.isFinite(asked) ? asked : MAX_CONTEXT_CHARS));
+    const empty = { text: '', stats: { chars: 0, words: 0, blocks: 0, kept: 0, dropped: 0, truncated: false, reason: '', elapsedMs: elapsed() } };
+    if (!document.body || cap <= 0) return empty;
+
+    const blocks = [];
+    let visited = 0;
+    let timedOut = false;
+    let elementsHit = false;
+
+    const overTime = () => {
+      if (nowMs() - started <= READABLE_TIME_MS) return false;
+      timedOut = true;
+      return true;
+    };
+    const spent = () => timedOut || elementsHit;
+    const countElement = () => {
+      visited += 1;
+      if (visited > READABLE_MAX_ELEMENTS) {
+        elementsHit = true;
+        return false;
+      }
+      return true;
+    };
+    const clean = (value) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+    const matches = (el, selector) => {
+      try {
+        return Boolean(el.matches && el.matches(selector));
+      } catch (_) {
+        return false;
+      }
+    };
+    const visible = (el) => {
+      if (SKIP_TAGS.has(el.tagName)) return false;
+      if (el.getAttribute('aria-hidden') === 'true') return false;
+      if (el === host) return false;
+      try {
+        const cs = getComputedStyle(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0)) return false;
+      } catch (_) {
+        /* traverse anyway */
+      }
+      return true;
+    };
+
+    const emit = (value, state, linkChars, raw) => {
+      if (spent()) return;
+      let text = raw ? String(value == null ? '' : value).trim() : clean(value);
+      if (!text) return;
+      if (state.prefix) {
+        text = state.prefix + text;
+        state.prefix = '';
+      }
+      blocks.push({
+        text,
+        boilerplate: Boolean(state.boilerplate),
+        main: Boolean(state.main),
+        linkChars: Math.max(0, Number(linkChars) || 0),
+      });
+    };
+
+    const emitHeading = (el, state) => {
+      const sink = { parts: [], linkChars: 0, boilerplate: false, main: false };
+      for (const child of el.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          const text = clean(child.nodeValue);
+          if (text) sink.parts.push(text);
+        } else if (child.nodeType === Node.ELEMENT_NODE) {
+          collectInline(child, sink, false);
+        }
+      }
+      const text = sink.parts.join(' ');
+      if (!text) return;
+      const level = Math.min(3, Math.max(1, Number(String(el.tagName).slice(1)) || 2));
+      emit('#'.repeat(level) + ' ' + text, {
+        ...state,
+        boilerplate: state.boilerplate || sink.boilerplate,
+        main: state.main || sink.main,
+      }, sink.linkChars, false);
+    };
+
+    const emitRow = (el, state) => {
+      const cells = [];
+      for (const cell of el.children) {
+        if (!/^(TD|TH)$/.test(cell.tagName)) continue;
+        cells.push(clean(cell.textContent));
+      }
+      if (!cells.some(Boolean)) return;
+      emit('| ' + cells.join(' | ') + ' |', state, 0, false);
+    };
+
+    const emitPre = (el, state) => {
+      const raw = String(el.textContent || '')
+        .replace(/\r\n?/g, '\n')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+      if (!raw) return;
+      emit('```\n' + raw + '\n```', state, 0, true);
+    };
+
+    // Inline content joins the surrounding block. Links count their characters
+    // so navigation-heavy blocks can be scored down.
+    const collectInline = (el, sink, inLink) => {
+      if (spent()) return;
+      if (el.nodeType !== Node.ELEMENT_NODE) return;
+      if (!countElement()) return;
+      if (!visible(el)) return;
+      if (overTime()) return;
+      const link = inLink || el.tagName === 'A';
+      sink.boilerplate = sink.boilerplate || matches(el, BOILERPLATE_SELECTOR);
+      sink.main = sink.main || matches(el, MAIN_SELECTOR);
+      if (el.tagName === 'IMG') {
+        const alt = clean(el.getAttribute('alt'));
+        if (alt) sink.parts.push('[image: ' + alt + ']');
+        return;
+      }
+      if (el.tagName === 'BR') {
+        sink.parts.push(' ');
+        return;
+      }
+      for (const child of el.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          const text = clean(child.nodeValue);
+          if (!text) continue;
+          sink.parts.push(text);
+          if (link) sink.linkChars += text.length;
+        } else if (child.nodeType === Node.ELEMENT_NODE) {
+          collectInline(child, sink, link);
+        }
+      }
+    };
+
+    const walkChildren = (parent, state) => {
+      const sink = { parts: [], linkChars: 0, boilerplate: false, main: false };
+      const flush = () => {
+        if (!sink.parts.length) return;
+        const text = sink.parts.join(' ');
+        sink.parts.length = 0;
+        const blockState = {
+          boilerplate: state.boilerplate || sink.boilerplate,
+          main: state.main || sink.main,
+          prefix: state.prefix,
+        };
+        if (blockState.prefix) state.prefix = '';
+        emit(text, blockState, sink.linkChars, false);
+        sink.linkChars = 0;
+        sink.boilerplate = false;
+        sink.main = false;
+      };
+      for (const child of parent.childNodes) {
+        if (spent()) break;
+        if (child.nodeType === Node.TEXT_NODE) {
+          const text = clean(child.nodeValue);
+          if (text) sink.parts.push(text);
+        } else if (child.nodeType === Node.ELEMENT_NODE) {
+          if (BLOCK_TAGS.test(child.tagName)) {
+            flush();
+            walkBlock(child, state);
+          } else {
+            collectInline(child, sink, false);
+          }
+        }
+      }
+      flush();
+    };
+
+    const walkBlock = (el, state) => {
+      if (spent()) return;
+      if (!countElement()) return;
+      if (!visible(el)) return;
+      if (overTime()) return;
+      const next = {
+        boilerplate: state.boilerplate || matches(el, BOILERPLATE_SELECTOR),
+        main: state.main || matches(el, MAIN_SELECTOR),
+        listDepth: state.listDepth || 0,
+        prefix: state.prefix || '',
+      };
+      const tag = el.tagName;
+      if (/^H[1-6]$/.test(tag)) {
+        emitHeading(el, next);
+        return;
+      }
+      if (tag === 'LI') {
+        next.prefix = '  '.repeat(Math.max(0, next.listDepth - 1)) + '- ';
+        walkChildren(el, next);
+        return;
+      }
+      if (tag === 'UL' || tag === 'OL') {
+        next.listDepth += 1;
+        walkChildren(el, next);
+        return;
+      }
+      if (tag === 'TR') {
+        emitRow(el, next);
+        return;
+      }
+      if (tag === 'PRE') {
+        emitPre(el, next);
+        return;
+      }
+      if (tag === 'HR') return;
+      walkChildren(el, next);
+    };
+
+    walkBlock(document.body, { boilerplate: false, main: false, listDepth: 0, prefix: '' });
+
+    // Score: length first, then link density and boilerplate, with a main-region
+    // bonus. Boilerplate is its own bucket: it loses budget before main content
+    // is touched. Within a bucket the lowest score goes first, and survivors
+    // keep document order.
+    const scored = blocks.map((block, index) => ({
+      index,
+      block,
+      score: block.text.length
+        - 1.5 * block.linkChars
+        - (block.boilerplate ? BOILERPLATE_PENALTY : 0)
+        + (block.main ? MAIN_BONUS : 0),
+    }));
+    let total = blocks.reduce((sum, block) => sum + block.text.length, 0) + Math.max(0, blocks.length - 1);
+    const dropped = new Set();
+    if (total > cap) {
+      const order = scored.slice().sort((a, b) => {
+        if (a.block.boilerplate !== b.block.boilerplate) return a.block.boilerplate ? -1 : 1;
+        return a.score - b.score || b.block.text.length - a.block.text.length;
+      });
+      for (const item of order) {
+        if (total <= cap) break;
+        // Never drop the last block: a hard cut below beats returning nothing.
+        if (dropped.size >= blocks.length - 1) break;
+        dropped.add(item.index);
+        // At least one block survives, so dropping one block also removes one
+        // of the '\n' separators from the join.
+        total -= item.block.text.length + 1;
+      }
+    }
+    let text = blocks.filter((block, index) => !dropped.has(index)).map((block) => block.text).join('\n');
+    const cut = text.length > cap;
+    if (cut) text = text.slice(0, cap);
+    const truncated = dropped.size > 0 || cut || timedOut || elementsHit;
+    const reason = timedOut ? 'time' : elementsHit ? 'elements' : truncated ? 'budget' : '';
+    const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+    return {
+      text,
+      stats: {
+        chars: text.length,
+        words,
+        blocks: blocks.length,
+        kept: blocks.length - dropped.size,
+        dropped: dropped.size,
+        truncated,
+        reason,
+        elapsedMs: elapsed(),
+      },
+    };
+  }
+
+  function contextPayload(withText, limit) {
     const m = meta();
     const payload = { meta: m, text: '', stats: null, hiddenCount: hidden.size };
     if (withText) {
-      const text = readableText();
-      payload.text = text;
-      payload.stats = {
-        chars: text.length,
-        words: text ? text.split(/\s+/).length : 0,
-        truncated: text.length >= MAX_CONTEXT_CHARS,
-      };
+      const result = readableText(limit == null ? MAX_CONTEXT_CHARS : limit);
+      payload.text = result.text;
+      payload.stats = result.stats;
     }
     return payload;
   }
@@ -441,6 +661,14 @@
       required: Boolean(el.required || el.getAttribute('aria-required') === 'true'),
       options: el.tagName === 'SELECT' ? Array.from(el.options).slice(0, 8).map((o) => (o.textContent || '').trim()).filter(Boolean) : [],
       editable: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable,
+      formSearch: (() => {
+        try {
+          const form = el.form || el.closest('form');
+          return Boolean(form && form.querySelector('input[type="search"], input[name*="search" i], input[placeholder*="search" i], input[aria-label*="search" i]'));
+        } catch (_) {
+          return false;
+        }
+      })(),
       area: Math.round(rect.width * rect.height),
       inViewport,
       inDialog,
@@ -454,7 +682,10 @@
     const parts = [];
     let total = 0;
     try {
-      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let root = document.body;
+      const main = document.querySelector('main, article, [role="main"]');
+      if (main && (main.textContent || '').trim().length > 400) root = main;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       let node;
       while ((node = walker.nextNode()) && total < cap) {
         const text = String(node.nodeValue || '').replace(/\s+/g, ' ').trim();
@@ -474,7 +705,7 @@
     const started = performance.now();
     const BUDGET_MS = 3500;
     const MAX_SCANNED = 6000;
-    const MAX_COLLECTED = 240;
+    const MAX_COLLECTED = 420;
     agentSeq += 1;
     activeAgentSnapshot = 'a' + agentSeq;
     agentElements.clear();
@@ -517,14 +748,14 @@
       || (Number(b.inViewport) - Number(a.inViewport))
       || (a.rect.top - b.rect.top));
 
-    const elements = collected.slice(0, 120).map((item, index) => {
+    const elements = collected.slice(0, SideSavantActions.MAX_ELEMENTS).map((item, index) => {
       const id = 'e' + index;
       const descriptor = agentDescriptor(item.el, id, item.rect, item.inViewport, item.inDialog);
       agentElements.set(id, { el: item.el, fingerprint: descriptor.fingerprint });
       return descriptor;
     });
 
-    const digest = pageDigest(1600);
+    const digest = pageDigest(4000);
 
     return {
       snapshotId: activeAgentSnapshot,
@@ -971,6 +1202,464 @@
     if (prefs.autoLegalSummary) await autoDetectLegalese();
   }
 
+  // ── Stack and catalog ────────────────────────────────────────────────────
+  // The panel asks for this page's text (a cheap probe first, then a budgeted
+  // read), and can hand this tab a catalog run. A run walks one origin page by
+  // page; navigation destroys this script, so the run record lives in
+  // chrome.storage.local and the next page load picks it up again.
+
+  const CATALOG_KEY = 'sidesavant:catalog:';
+  const CATALOG_STOP_KEY = 'sidesavant:catalog-stop:';
+  const CATALOG_MAX_QUEUE = 200;
+  const CATALOG_MAX_LINKS = 400;
+  const LOGIN_PATH = /(^|\/)(log[-_]?in|log[-_]?on|sign[-_]?in|sign[-_]?on|authenticate|auth)(\/|$)/i;
+
+  let catalogBusy = false;
+  let catalogPending = null;
+
+  function localSet(values) {
+    return new Promise((resolve) => {
+      try {
+        chrome.storage.local.set(values, () => {
+          void chrome.runtime.lastError;
+          resolve();
+        });
+      } catch (_) {
+        resolve();
+      }
+    });
+  }
+
+  function localRemove(keys) {
+    return new Promise((resolve) => {
+      try {
+        chrome.storage.local.remove(keys, () => {
+          void chrome.runtime.lastError;
+          resolve();
+        });
+      } catch (_) {
+        resolve();
+      }
+    });
+  }
+
+  function crawlLib() {
+    return window.SideSavantCrawl || null;
+  }
+
+  function contextLib() {
+    return window.SideSavantContext || null;
+  }
+
+  function canonicalUrl(url, base) {
+    const lib = crawlLib();
+    if (lib) return lib.canonicalize(url, base);
+    try {
+      const parsed = new URL(String(url), base || location.href);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      parsed.hash = '';
+      return parsed.href;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function originOfUrl(url) {
+    try {
+      return new URL(url).origin;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function uniqueUrls(list) {
+    const out = [];
+    const seen = new Set();
+    for (const value of Array.isArray(list) ? list : []) {
+      if (!value || seen.has(value)) continue;
+      seen.add(value);
+      out.push(value);
+    }
+    return out;
+  }
+
+  function textHash(text) {
+    const source = String(text || '');
+    let hash = 0x811c9dc5;
+    for (let index = 0; index < source.length; index += 1) {
+      hash ^= source.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return hash.toString(16) + '-' + source.length.toString(36);
+  }
+
+  function byteLength(text) {
+    const source = String(text || '');
+    try {
+      return new TextEncoder().encode(source).length;
+    } catch (_) {
+      return source.length;
+    }
+  }
+
+  function loginUrl(url) {
+    try {
+      return LOGIN_PATH.test(new URL(url || location.href).pathname);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function passwordVisible() {
+    try {
+      const field = document.querySelector('input[type="password"]');
+      return Boolean(field && isVisible(field));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // ── Stack page text ──────────────────────────────────────────────────────
+
+  function stackMaxChars(value) {
+    const shared = contextLib();
+    const ceiling = shared && shared.PER_SOURCE_MAX_CHARS ? shared.PER_SOURCE_MAX_CHARS : MAX_CONTEXT_CHARS;
+    const asked = Math.floor(Number(value));
+    if (!Number.isFinite(asked) || asked <= 0) return ceiling;
+    return Math.min(ceiling, asked);
+  }
+
+  function estimatePageChars() {
+    try {
+      const body = document.body;
+      if (!body) return 0;
+      const text = typeof body.innerText === 'string' ? body.innerText : body.textContent || '';
+      const shared = contextLib();
+      const ceiling = shared && shared.PER_SOURCE_MAX_CHARS ? shared.PER_SOURCE_MAX_CHARS : MAX_CONTEXT_CHARS;
+      return Math.min(ceiling, String(text).length);
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function stackProbe() {
+    return {
+      url: location.href,
+      title: (document.title || location.hostname || '').trim(),
+      estChars: estimatePageChars(),
+    };
+  }
+
+  function stackText(maxChars) {
+    const result = readableText(stackMaxChars(maxChars));
+    return {
+      url: location.href,
+      title: (document.title || location.hostname || '').trim(),
+      text: result.text,
+      chars: result.stats.chars,
+      words: result.stats.words,
+      truncated: result.stats.truncated,
+      reason: result.stats.reason,
+    };
+  }
+
+  // ── Catalog run ──────────────────────────────────────────────────────────
+
+  async function readCatalogRun() {
+    if (tabId == null) {
+      const info = await whoami();
+      if (info && info.tabId != null) tabId = info.tabId;
+    }
+    if (tabId == null) return null;
+    const got = await localGet(CATALOG_KEY + tabId);
+    const run = got && got[CATALOG_KEY + tabId];
+    return run && typeof run === 'object' ? run : null;
+  }
+
+  async function writeCatalogRun(run) {
+    if (tabId == null || !run) return;
+    run.updatedAt = Date.now();
+    await localSet({ [CATALOG_KEY + tabId]: run });
+  }
+
+  function catalogProgress(run) {
+    const pages = Array.isArray(run.pages) ? run.pages : [];
+    const last = pages.length ? pages[pages.length - 1] : null;
+    return {
+      runId: run.runId,
+      status: run.status,
+      pagesDone: run.pagesDone || 0,
+      queue: Array.isArray(run.queue) ? run.queue.length : 0,
+      currentUrl: run.currentUrl || '',
+      chars: last ? last.chars : 0,
+      bytes: run.bytes || 0,
+      reason: run.reason || '',
+    };
+  }
+
+  async function finishCatalog(run, reason) {
+    if (!run) return;
+    run.status = reason === 'stopped' ? 'stopped' : reason === 'error' ? 'error' : 'done';
+    run.reason = reason || '';
+    run.nextUrl = '';
+    await writeCatalogRun(run);
+    // Leave the stop flag for the next start (or maybeResumeCatalog) to clear.
+    // An in-flight harvest may still be between its last status check and a
+    // write; the flag is what keeps it from navigating again.
+    post('catalog:done', { runId: run.runId, reason: run.reason });
+  }
+
+  function whenVisible() {
+    if (document.visibilityState !== 'hidden') return Promise.resolve();
+    return new Promise((resolve) => {
+      const check = () => {
+        if (document.visibilityState === 'hidden') return;
+        document.removeEventListener('visibilitychange', check);
+        resolve();
+      };
+      document.addEventListener('visibilitychange', check);
+    });
+  }
+
+  async function catalogStart(payload) {
+    const request = payload && typeof payload === 'object' ? payload : {};
+    // Resolves the tab id (a start always comes from a mounted panel, but the
+    // run record has to be keyed even if the mount used a fallback id).
+    await readCatalogRun();
+    if (tabId == null) return;
+    const lib = crawlLib();
+    const current = canonicalUrl(location.href);
+    if (!current) return;
+    const requested = Math.floor(Number(request.maxPages));
+    const ceiling = lib ? lib.CATALOG_MAX_PAGES : 100;
+    const fallback = lib ? lib.CATALOG_DEFAULT_PAGES : 25;
+    const maxPages = Math.max(1, Math.min(ceiling, Number.isFinite(requested) && requested > 0 ? requested : fallback));
+    const run = {
+      runId: String(request.runId || ('r' + Date.now().toString(36))),
+      mode: request.mode === 'items' ? 'items' : 'pages',
+      status: 'running',
+      origin: originOfUrl(current),
+      startUrl: current,
+      currentUrl: current,
+      nextUrl: current,
+      queue: [],
+      seen: [current],
+      pages: [],
+      pagesDone: 0,
+      bytes: 0,
+      maxPages,
+      maxBytes: lib ? lib.CATALOG_MAX_BYTES : 4000000,
+      delayMs: lib ? lib.CATALOG_DELAY_MS : 1200,
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+      reason: '',
+    };
+    await localRemove(CATALOG_STOP_KEY + tabId);
+    await writeCatalogRun(run);
+    post('catalog:progress', catalogProgress(run));
+    void catalogHarvest(run);
+  }
+
+  async function catalogStop(payload) {
+    const run = await readCatalogRun();
+    const runId = String((payload && payload.runId) || '');
+    if (run && runId && run.runId !== runId) return;
+    if (tabId == null) return;
+    await localSet({ [CATALOG_STOP_KEY + tabId]: { runId: run ? run.runId : runId, at: Date.now() } });
+    if (run && run.status === 'running') await finishCatalog(run, 'stopped');
+  }
+
+  async function catalogStatus() {
+    const run = await readCatalogRun();
+    post('catalog:status', { run: run || null });
+  }
+
+  // One page per content-script life: read this page, queue its links, then
+  // navigate to the next one. The record is written before every navigation so
+  // the next load can resume exactly where this one stopped.
+  const NEXT_LABEL = /^(next|next page|older|more|continue|→|›|»)$/i;
+
+  // What the harvest may follow from this page. In pages mode only
+  // pagination links count, so a catalog run cannot wander into the site's
+  // navigation. In items mode item links come from the main content, with
+  // pagination still first in line.
+  function collectCatalogLinks(mode) {
+    const links = [];
+    try {
+      const next = document.querySelector('link[rel~="next"], a[rel~="next"]');
+      if (next) links.push(next.getAttribute('href'));
+      for (const anchor of document.querySelectorAll('a[href]')) {
+        if (links.length >= 3) break;
+        const label = (anchor.textContent || '').replace(/\s+/g, ' ').trim();
+        const aria = (anchor.getAttribute('aria-label') || '').trim();
+        if (NEXT_LABEL.test(label) || NEXT_LABEL.test(aria)) links.push(anchor.getAttribute('href'));
+      }
+      if (mode === 'items') {
+        const root = document.querySelector('main, [role="main"], article') || document.body;
+        for (const anchor of root.querySelectorAll('a[href]')) {
+          if (links.length >= CATALOG_MAX_LINKS) break;
+          links.push(anchor.getAttribute('href'));
+        }
+      }
+    } catch (_) {
+      /* no links */
+    }
+    return links;
+  }
+
+  async function catalogHarvest(run) {
+    if (!run) return;
+    if (catalogBusy) {
+      catalogPending = run;
+      return;
+    }
+    catalogBusy = true;
+    try {
+      const latest = await readCatalogRun();
+      if (!latest || latest.runId !== run.runId || latest.status !== 'running') return;
+      const stop = await localGet(CATALOG_STOP_KEY + tabId);
+      if (stop && stop[CATALOG_STOP_KEY + tabId]) {
+        await finishCatalog(latest, 'stopped');
+        return;
+      }
+
+      await whenVisible();
+      // The panel may have stopped or replaced the run while the tab waited.
+      const currentRun = await readCatalogRun();
+      if (!currentRun || currentRun.runId !== latest.runId || currentRun.status !== 'running') return;
+      Object.assign(latest, currentRun);
+
+      const lib = crawlLib();
+      const maxMs = lib ? lib.CATALOG_MAX_MS : 600000;
+      const current = canonicalUrl(location.href) || location.href;
+      if (loginUrl(current)) {
+        await finishCatalog(latest, 'login');
+        return;
+      }
+      if (latest.pagesDone > 0 && passwordVisible()) {
+        await finishCatalog(latest, 'login');
+        return;
+      }
+      const elapsed = Date.now() - (Number(latest.startedAt) || Date.now());
+      if (elapsed > maxMs) {
+        await finishCatalog(latest, 'time');
+        return;
+      }
+      if (latest.pagesDone >= latest.maxPages) {
+        await finishCatalog(latest, 'pages');
+        return;
+      }
+      if (latest.bytes >= latest.maxBytes) {
+        await finishCatalog(latest, 'bytes');
+        return;
+      }
+
+      const expected = latest.nextUrl ? (canonicalUrl(latest.nextUrl) || latest.nextUrl) : '';
+      if (expected && current !== expected) {
+        const origin = originOfUrl(current);
+        if (origin && latest.origin && origin !== latest.origin) {
+          await finishCatalog(latest, 'origin');
+          return;
+        }
+        // A same-origin redirect is accepted, but both URLs are remembered so
+        // a redirect loop cannot revisit them.
+        latest.seen = uniqueUrls([...(latest.seen || []), expected, current]);
+      }
+
+      const shared = contextLib();
+      const perSource = shared ? shared.PER_SOURCE_MAX_CHARS : 1000000;
+      const remaining = Math.max(1, (latest.maxBytes || 4000000) - (latest.bytes || 0));
+      const extracted = readableText(Math.min(perSource, remaining));
+      const url = current;
+      const title = (document.title || location.hostname || '').trim();
+      const hash = textHash(extracted.text);
+
+      latest.pagesDone = (latest.pagesDone || 0) + 1;
+      latest.currentUrl = url;
+      latest.seen = uniqueUrls([...(latest.seen || []), url]);
+
+      const knownHash = (Array.isArray(latest.pages) ? latest.pages : []).some((page) => page && page.hash === hash);
+      if (extracted.text && !knownHash) {
+        const page = { url, title, text: extracted.text, chars: extracted.text.length, hash };
+        latest.pages = Array.isArray(latest.pages) ? latest.pages : [];
+        latest.pages.push(page);
+        latest.bytes = (latest.bytes || 0) + byteLength(extracted.text);
+        post('catalog:page', { runId: latest.runId, page });
+      }
+
+      const links = collectCatalogLinks(latest.mode);
+      const options = { origin: latest.origin, base: latest.startUrl, max: CATALOG_MAX_QUEUE };
+      latest.queue = lib
+        ? lib.mergeQueue(latest.queue, links, latest.seen, options)
+        : (Array.isArray(latest.queue) ? latest.queue : []);
+      const next = lib
+        ? lib.pickNextUrl(latest.queue, latest.seen, options)
+        : (latest.queue[0] || null);
+      if (next) latest.queue = latest.queue.filter((entry) => entry !== next);
+
+      let reason = '';
+      if (!next) reason = 'complete';
+      else if (latest.pagesDone >= latest.maxPages) reason = 'pages';
+      else if ((latest.bytes || 0) >= (latest.maxBytes || 4000000)) reason = 'bytes';
+      else if (Date.now() - (Number(latest.startedAt) || Date.now()) > maxMs) reason = 'time';
+
+      if (reason) {
+        await finishCatalog(latest, reason);
+        return;
+      }
+
+      latest.nextUrl = next;
+      await writeCatalogRun(latest);
+      post('catalog:progress', catalogProgress(latest));
+
+      // One breath between requests, then check the run again before leaving.
+      await sleep(Math.max(0, Number(latest.delayMs) || 1200));
+      const after = await readCatalogRun();
+      if (!after || after.runId !== latest.runId || after.status !== 'running') return;
+      const stopped = await localGet(CATALOG_STOP_KEY + tabId);
+      if (stopped && stopped[CATALOG_STOP_KEY + tabId]) {
+        await finishCatalog(after, 'stopped');
+        return;
+      }
+      await whenVisible();
+      // The tab may have waited a long time: re-check the run before leaving.
+      const finalRun = await readCatalogRun();
+      if (!finalRun || finalRun.runId !== latest.runId || finalRun.status !== 'running') return;
+      const finalStop = await localGet(CATALOG_STOP_KEY + tabId);
+      if (finalStop && finalStop[CATALOG_STOP_KEY + tabId]) {
+        await finishCatalog(finalRun, 'stopped');
+        return;
+      }
+      location.href = finalRun.nextUrl || next;
+    } catch (_) {
+      const latest = await readCatalogRun();
+      if (latest && latest.runId === run.runId) await finishCatalog(latest, 'error');
+    } finally {
+      catalogBusy = false;
+      const pending = catalogPending;
+      catalogPending = null;
+      if (pending) void catalogHarvest(pending);
+    }
+  }
+
+  // A run survives navigation, so every page load checks for one. The panel is
+  // the only progress surface and it is destroyed by navigation too, so an
+  // active run reopens it (the same thing maybeResumeTask does for the agent).
+  async function maybeResumeCatalog() {
+    try {
+      const run = await readCatalogRun();
+      if (!run) return;
+      if (run.status !== 'running') {
+        if (tabId != null) await localRemove(CATALOG_STOP_KEY + tabId);
+        return;
+      }
+      show();
+      void catalogHarvest(run);
+    } catch (_) {
+      /* silent */
+    }
+  }
+
   // ── Panel host ────────────────────────────────────────────────────────────
 
   function whoami() {
@@ -1390,6 +2079,21 @@
       case 'page:meta':
         post('page:meta', { meta: meta() });
         break;
+      case 'page:stack-probe':
+        post('page:stack-probe', stackProbe());
+        break;
+      case 'page:stack-text':
+        post('page:stack-text', stackText(payload && payload.maxChars));
+        break;
+      case 'catalog:start':
+        void catalogStart(payload);
+        break;
+      case 'catalog:stop':
+        void catalogStop(payload);
+        break;
+      case 'catalog:status':
+        void catalogStatus();
+        break;
       case 'page:ad-candidates':
         post('page:ad-candidates', collectAdCandidates());
         break;
@@ -1468,8 +2172,22 @@
   // The background sends 'toggle' after injecting this script, and the action
   // click path sends it too. Listen before the first panel exists.
   try {
-    chrome.runtime.onMessage.addListener((message) => {
-      if (!message || message.type !== 'sidesavant:toggle') return;
+    chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (!message || typeof message !== 'object') return;
+      // The background fans out to every tab for the Stack's multi-tab
+      // sources. Answer with the same payload page:context uses, budgeted to
+      // the per-source ceiling.
+      if (message.type === 'sidesavant:collect-page') {
+        try {
+          const asked = message.payload && message.payload.maxChars;
+          const payload = contextPayload(true, stackMaxChars(asked));
+          sendResponse({ meta: payload.meta, text: payload.text, stats: payload.stats });
+        } catch (_) {
+          sendResponse({ meta: meta(), text: '', stats: null });
+        }
+        return;
+      }
+      if (message.type !== 'sidesavant:toggle') return;
       // Resolve through the live global so a listener left behind by an
       // earlier extension context can only drive the current panel.
       try { window.__sideSavant && window.__sideSavant.toggle(); } catch (_) { /* noop */ }
@@ -1481,6 +2199,7 @@
   // Opt-in page-load automation. It must never block the rest of the page.
   void runAutomation();
   void maybeResumeTask();
+  void maybeResumeCatalog();
 
   // Flipping a switch on while the page is already open should work without a
   // reload, as long as automation has not begun yet.

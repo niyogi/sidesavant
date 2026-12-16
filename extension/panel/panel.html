@@ -49,6 +49,16 @@
         <div class="page-domain" id="page-domain"></div>
       </div>
       <span class="context-badge" id="context-badge" hidden></span>
+      <div class="context-wrap">
+        <button class="context-meter" id="context-meter" type="button" title="Context budget" aria-label="Context budget" aria-haspopup="dialog" aria-controls="context-popover" aria-expanded="false">
+          <span class="context-track" aria-hidden="true"><span class="context-bar" id="context-bar"></span></span>
+          <span class="context-total" id="context-total">0</span>
+        </button>
+        <div class="context-popover" id="context-popover" role="dialog" aria-label="Context budget" hidden>
+          <div class="context-list" id="context-list"></div>
+          <div class="context-foot" id="context-foot"></div>
+        </div>
+      </div>
     </div>
 
     <div class="chips" id="chips" role="group" aria-label="Quick actions">
@@ -146,6 +156,32 @@
       </div>
     </section>
 
+    <section class="stack" id="stack" aria-label="Stacked sources">
+      <div class="stack-top">
+        <button class="stack-head" id="stack-head" type="button" title="Add sources from open tabs" aria-haspopup="dialog" aria-controls="stack-sheet" aria-expanded="false">
+          <svg class="stack-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 2.2l5.4 2.7L8 7.6 2.6 4.9z"/>
+            <path d="M2.6 8.1L8 10.8l5.4-2.7"/>
+            <path d="M2.6 11.2L8 13.9l5.4-2.7"/>
+          </svg>
+          <span class="stack-title">Stack</span>
+          <span class="stack-total" id="stack-total">0</span>
+        </button>
+        <button class="stack-mini" id="harvest" type="button" title="Harvest this site" aria-haspopup="dialog" aria-controls="harvest-sheet" aria-expanded="false">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true">
+            <circle cx="8" cy="3.2" r="1.4"/>
+            <circle cx="3.4" cy="12" r="1.4"/>
+            <circle cx="12.6" cy="12" r="1.4"/>
+            <path d="M8 4.6v2.2M7.2 7.6L4.2 10.8M8.8 7.6l3 3.2"/>
+          </svg>
+          <span>Harvest</span>
+        </button>
+        <button class="stack-mini" id="stack-clear" type="button" title="Clear the stack">Clear</button>
+      </div>
+      <div class="stack-list" id="stack-list" role="group" aria-label="Stacked sources"></div>
+      <p class="stack-empty" id="stack-empty">No sources yet. Add open tabs, harvest this site, or drop in a file.</p>
+    </section>
+
     <footer class="composer-wrap">
       <div class="attachments" id="attachments" hidden></div>
       <form class="composer" id="composer">
@@ -158,7 +194,7 @@
                 <path d="M10.9 5.1L6.2 9.8a1.7 1.7 0 002.4 2.4l4.9-4.9a3.1 3.1 0 00-4.4-4.4L3.9 8.1a4.4 4.4 0 006.2 6.2l3.6-3.6"/>
               </svg>
             </button>
-            <input id="file-input" type="file" hidden multiple accept=".txt,.md,.markdown,.json,.csv,.tsv,.xml,.html,.htm,.yaml,.yml,.toml,.log,.js,.ts,.jsx,.tsx,.css,.py,.rb,.go,.rs,.java,.c,.h,.cpp,.sh,.sql,image/png,image/jpeg,image/webp,image/gif">
+            <input id="file-input" type="file" hidden multiple accept=".txt,.md,.markdown,.json,.csv,.tsv,.xml,.html,.htm,.yaml,.yml,.toml,.log,.js,.ts,.jsx,.tsx,.css,.py,.rb,.go,.rs,.java,.c,.h,.cpp,.sh,.sql,.pdf,application/pdf,image/png,image/jpeg,image/webp,image/gif">
             <span class="model-note" title="Text and decisions run on your SubQ key">Savant</span>
           </div>
           <div class="composer-right">
@@ -276,6 +312,45 @@
     </div>
   </section>
 
+  <div class="sheet-backdrop" id="stack-backdrop" hidden></div>
+  <section class="sheet" id="stack-sheet" role="dialog" aria-modal="true" aria-hidden="true" aria-label="Add sources" inert>
+    <header class="sheet-head">
+      <h2 class="sheet-title">Add sources</h2>
+      <button class="icon-btn" id="stack-close" type="button" aria-label="Close source picker">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body stack-sheet-body">
+      <div class="stack-filter-row">
+        <input class="text-input stack-filter" id="stack-filter" type="search" placeholder="Filter open tabs…" autocomplete="off" spellcheck="false" aria-label="Filter open tabs">
+        <button class="ghost-btn" id="stack-select-all" type="button" aria-pressed="false">Select all</button>
+      </div>
+      <div class="stack-tabs" id="stack-tabs" role="group" aria-label="Open tabs"></div>
+      <p class="stack-note" id="stack-note" role="status"></p>
+      <div class="stack-sheet-foot">
+        <button class="primary-btn" id="stack-add" type="button">Add to stack</button>
+      </div>
+    </div>
+  </section>
+
+  <div class="sheet-backdrop" id="harvest-backdrop" hidden></div>
+  <section class="sheet" id="harvest-sheet" role="dialog" aria-modal="true" aria-hidden="true" aria-label="Harvest this site" inert>
+    <header class="sheet-head">
+      <h2 class="sheet-title">Harvest this site</h2>
+      <button class="icon-btn" id="harvest-close" type="button" aria-label="Close harvest">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body harvest-body">
+      <p class="harvest-copy">Reads pages from this site one at a time and adds them to the stack. Same origin only; it stops at a login or a dead end.</p>
+      <div class="harvest-progress" id="harvest-progress" role="status" aria-live="polite"></div>
+      <div class="harvest-actions">
+        <button class="primary-btn" id="harvest-start" type="button">Start harvesting</button>
+        <button class="ghost-btn harvest-stop" id="harvest-stop" type="button">Stop</button>
+      </div>
+    </div>
+  </section>
+
   <div class="toast-wrap" id="toast-wrap" aria-live="polite"></div>
 
   <script src="vendor/marked.min.js"></script>
@@ -285,6 +360,10 @@
   <script src="../common/ads.js"></script>
   <script src="../common/actions.js"></script>
   <script src="agent.js"></script>
+  <script src="../common/context.js"></script>
+  <script src="../common/crawl.js"></script>
+  <script src="store.js"></script>
+  <script src="pdf.js"></script>
   <script src="panel.js"></script>
 </body>
 </html>

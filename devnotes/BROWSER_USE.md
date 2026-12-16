@@ -73,13 +73,17 @@ need the user's confirmation.
 ## Snap selection
 
 `selectElement()` filters descriptors by action kind (clickable, typable,
-selectable, submittable), caps at 36, and sends one `choice` question with a
-`none` option plus one `noul` risk question. It accepts a pick only when:
+selectable, submittable), ranks them locally by token overlap with the intent,
+keeps 80, and sends one `choice` question with a `none` option plus one `noul`
+risk question. It accepts a pick only when:
 
 - the choice is not `none`;
 - `confidence >= 0.55`;
-- the winner leads the runner-up by at least 0.08 (otherwise it returns an
-  "equally likely" error and the user is asked to point).
+- the winner leads the runner-up by at least 0.08.
+
+If no pick clears that bar, it runs one sharper second pass over the six
+highest-probability options and accepts a `choice` with confidence >= 0.5.
+Only then does it return "could not identify".
 
 The risk gate ORs with a local keyword classifier
 (`place order`, `pay`, `delete`, `send`, …). A risky pick opens a confirmation
@@ -122,21 +126,25 @@ Key points:
   after load (once visible, retrying briefly in case the handoff write is
   still landing) and opens the panel. A paused or waiting task is not
   auto-opened.
-- **Cross-site start:** if the goal names a site (`go to`, `open`, `visit`,
-  `on`) and the current page is not on it, the panel opens that site in a
-  focused new tab and writes the task under the new tab's key. That tab's
-  content script reopens the panel and the loop resumes there. Same-site goals
-  run in place.
+- **Cross-site start:** if the goal *begins* with a navigation phrase (`go to`,
+  `open`, `visit` - within the first 40 characters) naming a site the current
+  page is not on, the panel opens that site in a focused new tab and writes the
+  task under the new tab's key. That tab's content script reopens the panel and
+  the loop resumes there. A later "then go to apple.com" does not trigger it;
+  same-site goals run in place.
 - **Same-URL navigation is skipped.** A planner step that says "navigate to
   this page" when the page is already there becomes an `already there` step,
   not a pause. A navigation also resets the no-progress and resume counters.
 - **Restore cannot clobber a live task.** `restore()` returns if a task was
   started while the panel was still booting, which was the cause of the
   "Paused: <goal>" card appearing immediately.
-- **Budgets and guards:** 24 steps, 5 resumes, 3 no-progress steps, 4 waits,
-  10-minute TTL, and a 20-second recency gate on auto-resume. A paused task
-  always wins. Repeating the same URL and action is left to the planner's
-  judgement and the no-progress counter, not a hard per-URL lock.
+- **Budgets and guards:** 24 steps, 10 resumes, 3 no-progress steps, 4 waits,
+  10-minute TTL, and a two-minute recency gate on auto-resume. A paused task
+  always wins. Arriving at the same URL more than four times pauses the task.
+- **Findings survive navigation.** The plan schema has a `findings` array; each
+  short fact is appended to `task.notes` and shown to the planner on every
+  later step. This is what lets a multi-page fact-finding task stop revisiting
+  the same page.
 - **Cleanup:** done/failed/discarded tasks remove the key; tab close removes it
   in `background.js`.
 
@@ -206,3 +214,24 @@ navigation.
 6. Reload mid-task and confirm no action is replayed blindly.
 7. Start a task, then try to send a chat: it should refuse while the agent is
    active. Close the panel or switch tabs and confirm the task pauses.
+
+## What the browser tests showed
+
+Three task classes were exercised in a headed Chrome for Testing instance with
+the unpacked extension:
+
+- **Controlled form** (`selenium.dev/selenium/web/web-form.html`): passed. It
+  asked for the password, filled text/password/textarea/date/datalist/color,
+  chose a dropdown option, checked a box, confirmed the submit, and read the
+  result page back ("Received!").
+- **Cross-site fact finding** (Wikipedia iPhone article -> apple.com): passed
+  after the findings-memory and revisit-guard fixes. It reported the first
+  iPhone release year and the current iPhone model.
+- **Amazon cart** (search -> 24-pack product -> add to cart -> cart): partially
+  passed. The item reached the cart, but Amazon's "I am human" checkpoint
+  blocked the cart page. The agent reported the wall honestly instead of
+  guessing. Rate limits were retried.
+
+Known external walls: captchas/checkpoints, sign-in requirements, and sites
+that ignore synthetic events. The agent is designed to ask or fail at those,
+not to pretend.

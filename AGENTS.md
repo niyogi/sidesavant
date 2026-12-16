@@ -142,8 +142,10 @@ memory and are relayed to the executor through a short-lived
 `sidesavant:actvalue:<ref>` key deleted on read); risky or non-search submit
 actions require the confirmation card; pending actions are never replayed
 blindly after navigation; auto-resume only for an agent-caused navigation with
-step/resume/no-progress caps, and a cross-site goal hands the task to a
-focused new tab. Details in `devnotes/BROWSER_USE.md`.
+step/resume/no-progress caps, and a cross-site goal that *begins* with a
+navigation phrase hands the task to a focused new tab. Findings the planner
+records survive navigation in `task.notes`; a task that revisits one URL too
+many times pauses. Details in `devnotes/BROWSER_USE.md`.
 
 ## Design rules
 

@@ -4,7 +4,7 @@
 // script (action validation). Keep it pure so it can be smoke-tested in Node.
 
 (() => {
-  const MAX_ELEMENTS = 120;
+  const MAX_ELEMENTS = 200;
   const MAX_STEPS = 24;
   const TASK_TTL_MS = 10 * 60 * 1000;
   const MAX_PLAN_FIELDS = 3;
@@ -146,7 +146,11 @@
     if (kind === 'navigate' && !action.url) return { ok: false, error: 'Only http(s) navigation is allowed.' };
     if (kind === 'ask' && !action.fields.length) return { ok: false, error: 'The question has no fields.' };
 
-    return { ok: true, plan, action };
+    const findings = Array.isArray(data.findings)
+      ? data.findings.map((item) => clean(item, 200)).filter(Boolean).slice(0, 8)
+      : [];
+
+    return { ok: true, plan, action, findings };
   }
 
   function isRiskyText(...values) {

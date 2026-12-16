@@ -17,6 +17,13 @@ const HISTORY_KEY = 'sidesavant:history';
 const HISTORY_MAX = 30;
 const HISTORY_BYTES = 3 * 1024 * 1024;
 
+// Stack documents live in IndexedDB (panel/store.js owns the schema). The
+// worker only needs enough of it to delete a closed tab's records; the names
+// are the contract in devnotes/STACK.md.
+const STACK_DB = 'sidesavant';
+const STACK_STORE = 'documents';
+const STACK_OWNER_INDEX = 'byOwner';
+
 // The uninstall page lives outside the extension: once SideSavant is removed,
 // Chrome can no longer open a chrome-extension:// URL. Host site/uninstall.html
 // somewhere static, then put that https URL here. Empty means no uninstall URL.
@@ -29,6 +36,125 @@ if (UNINSTALL_URL) {
   } catch (_) {
     /* older Chrome or a malformed URL */
   }
+}
+
+// Ask a tab's content script for an extraction. A tab with no content script
+// (chrome://, the Web Store, the PDF viewer, file:// without file access) makes
+// sendMessage reject with a lastError; that is the `no-access` the panel turns
+// into a permission offer. One tab failing never affects another.
+async function collectPage(tabId, maxChars) {
+  let reply;
+  try {
+    reply = await chrome.tabs.sendMessage(tabId, {
+      type: 'sidesavant:collect-page',
+      payload: { maxChars },
+    });
+  } catch (_) {
+    return { ok: false, tabId, error: 'no-access' };
+  }
+  if (!reply || typeof reply !== 'object') {
+    return { ok: false, tabId, error: 'no-access' };
+  }
+  const meta = reply.meta || {};
+  return {
+    ok: true,
+    tabId,
+    meta: {
+      url: String(meta.url || ''),
+      title: String(meta.title || ''),
+      domain: String(meta.domain || ''),
+    },
+    text: String(reply.text || ''),
+    stats: reply.stats || null,
+    error: null,
+  };
+}
+
+// Delete the documents a closed tab owns. Opening the database without a
+// version never upgrades it, and the databases() check keeps us from creating
+// an empty one when the panel has never written anything. Everything is
+// best-effort: a blocked or missing database must not hold up tab cleanup.
+function purgeStackDocuments(tabId) {
+  if (!self.indexedDB) return Promise.resolve(0);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (count) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(count);
+    };
+    const timer = setTimeout(() => finish(0), 3000);
+
+    const open = (existingOnly) => {
+      if (existingOnly && !indexedDB.databases) existingOnly = false;
+      const proceed = () => {
+        let req;
+        try {
+          req = indexedDB.open(STACK_DB);
+        } catch (_) {
+          finish(0);
+          return;
+        }
+        req.onupgradeneeded = () => {
+          // The database did not exist; abort instead of creating a schema
+          // that panel/store.js owns.
+          try { req.transaction.abort(); } catch (_) { /* already gone */ }
+        };
+        req.onblocked = () => finish(0);
+        req.onerror = () => finish(0);
+        req.onsuccess = () => {
+          const db = req.result;
+          let removed = 0;
+          try {
+            const tx = db.transaction(STACK_STORE, 'readwrite');
+            const index = tx.objectStore(STACK_STORE).index(STACK_OWNER_INDEX);
+            // ownerTab is written by store.js; accept number or string ids.
+            const ranges = [IDBKeyRange.only(tabId), IDBKeyRange.only(String(tabId))];
+            let pending = ranges.length;
+            const tally = (request) => {
+              const list = request && request.result;
+              if (Array.isArray(list)) {
+                for (const key of list) {
+                  tx.objectStore(STACK_STORE).delete(key);
+                  removed += 1;
+                }
+              }
+              pending -= 1;
+              if (pending === 0) finish(removed);
+            };
+            for (const range of ranges) {
+              const keys = index.getAllKeys(range);
+              keys.onsuccess = () => tally(keys);
+              keys.onerror = () => tally(null);
+            }
+            tx.oncomplete = () => db.close();
+            tx.onerror = () => db.close();
+            tx.onabort = () => db.close();
+          } catch (_) {
+            try { db.close(); } catch (_) { /* already closed */ }
+            finish(0);
+          }
+        };
+      };
+
+      if (!existingOnly) {
+        proceed();
+        return;
+      }
+      Promise.resolve(indexedDB.databases())
+        .then((list) => {
+          if (Array.isArray(list) && !list.some((db) => db && db.name === STACK_DB)) {
+            finish(0);
+            return;
+          }
+          proceed();
+        })
+        .catch(() => proceed());
+    };
+
+    open(true);
+  });
 }
 
 function localGet(key) {
@@ -96,12 +222,20 @@ async function openPanelOnTab(tabId) {
     return;
   } catch (_) {
     // No content script yet (a tab that was already open when the extension
-    // was installed or reloaded). Inject on demand, then toggle.
+    // was installed or reloaded). Inject on demand, then toggle. Mirror the
+    // manifest's content-script list so content.js always sees its modules.
   }
   try {
     await chrome.scripting.executeScript({
       target: { tabId },
-      files: ['common/prefs.js', 'common/ads.js', 'content/content.js'],
+      files: [
+        'common/prefs.js',
+        'common/ads.js',
+        'common/actions.js',
+        'common/context.js',
+        'common/crawl.js',
+        'content/content.js',
+      ],
     });
     await chrome.tabs.sendMessage(tabId, { type: 'sidesavant:toggle' });
   } catch (_) {
@@ -136,6 +270,38 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       url: sender.tab ? sender.tab.url || '' : '',
     });
     return;
+  }
+
+  if (message.type === 'sidesavant:tabs-list') {
+    // No `tabs` permission: Chrome returns the tab objects without url/title,
+    // which is exactly the metadata the picker needs.
+    chrome.tabs.query({})
+      .then((tabs) => sendResponse({
+        tabs: (tabs || [])
+          .filter((tab) => tab && tab.id != null)
+          .map((tab) => ({
+            tabId: tab.id,
+            windowId: tab.windowId,
+            active: Boolean(tab.active),
+            index: Number(tab.index) || 0,
+          })),
+      }))
+      .catch(() => sendResponse({ tabs: [] }));
+    return true;
+  }
+
+  if (message.type === 'sidesavant:tab-read') {
+    const payload = message.payload || {};
+    const tabId = Number(payload.tabId);
+    if (!Number.isInteger(tabId) || tabId < 0) {
+      sendResponse({ ok: false, tabId: null, error: 'no-access' });
+      return;
+    }
+    const maxChars = Number(payload.maxChars) > 0 ? Number(payload.maxChars) : undefined;
+    collectPage(tabId, maxChars)
+      .then((result) => sendResponse(result))
+      .catch(() => sendResponse({ ok: false, tabId, error: 'no-access' }));
+    return true;
   }
 
   if (message.type === 'sidesavant:open-onboarding') {
@@ -182,18 +348,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 // Per-tab storage keys would otherwise outlive their tab until the browser
 // session ends, eating the quota that conversation and attachment saves need.
+// The Stack manifest (session), catalog run and stop flag (local), and the
+// tab's IndexedDB documents are per-tab too, so they go with the tab.
 chrome.tabs.onRemoved.addListener((tabId) => {
   try {
     chrome.storage.session.remove([
       'sidesavant:chat:' + tabId,
       'sidesavant:draft:' + tabId,
+      'sidesavant:stack:' + tabId,
     ]).catch(() => {});
     chrome.storage.local.remove([
       'sidesavant:attachments:' + tabId,
       'sidesavant:mount:' + tabId,
       'sidesavant:task:' + tabId,
+      'sidesavant:catalog:' + tabId,
+      'sidesavant:catalog-stop:' + tabId,
     ]).catch(() => {});
   } catch (_) {
     /* storage went away */
   }
+  void purgeStackDocuments(tabId);
 });
