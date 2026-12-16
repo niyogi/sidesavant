@@ -308,8 +308,55 @@ chrome.commands.onCommand.addListener((command) => {
   })().catch(() => {});
 });
 
+// ── Message guard ────────────────────────────────────────────────────────
+//
+// The worker exposes browser-level operations (read any tab, inject
+// anywhere, open a tab, write the history archive) and spends the user's API
+// key. Only this extension may ask for them. Chrome sets sender.id to the
+// extension id for content scripts as well as extension pages, so it tells us
+// who the sender belongs to, not whether it is the page.
+function senderIsSelf(sender) {
+  return Boolean(sender) && sender.id === chrome.runtime.id;
+}
+
+// The panel is the only intended caller of those operations. It is an
+// extension page framed into the page, so its sender URL is on
+// chrome-extension://<id>/ while a content script's is the page's own URL.
+// sender.tab is not a usable test: Chrome fills it in for the panel iframe
+// too (verified in Chrome 160), so a "no sender.tab" check would reject the
+// panel itself.
+function senderIsExtensionPage(sender) {
+  if (!senderIsSelf(sender)) return false;
+  // getURL('') is 'chrome-extension://<id>/'; derive the origin by string so
+  // the check does not depend on how URL parses the extension scheme.
+  const base = chrome.runtime.getURL('');
+  const origin = base.replace(/\/$/, '');
+  const url = String(sender.url || sender.origin || '');
+  return url === origin || url.startsWith(base);
+}
+
+const PAGE_ONLY_MESSAGES = new Set([
+  'sidesavant:tab-read',
+  'sidesavant:tab-inject',
+  'sidesavant:open-task-tab',
+  'sidesavant:history-upsert',
+]);
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') return;
+
+  // Refuse anything that is not this extension before a handler runs.
+  if (!senderIsSelf(sender)) {
+    sendResponse({ ok: false, error: 'forbidden' });
+    return;
+  }
+
+  // Snap stays open to content scripts: page-load automation has no other way
+  // to reach the network. The rest act on the browser on the panel's behalf.
+  if (PAGE_ONLY_MESSAGES.has(message.type) && !senderIsExtensionPage(sender)) {
+    sendResponse({ ok: false, error: 'forbidden' });
+    return;
+  }
 
   if (message.type === 'sidesavant:whoami') {
     sendResponse({

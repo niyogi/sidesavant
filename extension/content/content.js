@@ -1492,6 +1492,34 @@
     post('catalog:status', { run: run || null });
   }
 
+  // Once a harvested page is safely in the Stack (IndexedDB), the run record
+  // keeps only its metadata. The text must not linger in storage.local, where
+  // it would survive a restart; the record itself still has to continue.
+  async function catalogTrim(payload) {
+    const run = await readCatalogRun();
+    const runId = String((payload && payload.runId) || '');
+    if (!run || !runId || run.runId !== runId) return;
+    const count = Math.floor(Number(payload && payload.count));
+    if (!Number.isFinite(count) || count <= 0) return;
+    const pages = Array.isArray(run.pages) ? run.pages : [];
+    let changed = false;
+    for (let index = 0; index < pages.length && index < count; index += 1) {
+      const page = pages[index];
+      if (page && Object.prototype.hasOwnProperty.call(page, 'text')) {
+        delete page.text;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    try {
+      await localSet({ [CATALOG_KEY + tabId]: run });
+    } catch (error) {
+      // The harvest must keep going even when the trim cannot be saved, so
+      // report it instead of turning it into a run failure.
+      console.warn('[SideSavant] harvested page text could not be trimmed', error);
+    }
+  }
+
   // One page per content-script life: read this page, queue its links, then
   // navigate to the next one. The record is written before every navigation so
   // the next load can resume exactly where this one stopped.
@@ -2135,6 +2163,9 @@
         break;
       case 'catalog:status':
         void catalogStatus();
+        break;
+      case 'catalog:trim':
+        void catalogTrim(payload);
         break;
       case 'page:ad-candidates':
         post('page:ad-candidates', collectAdCandidates());

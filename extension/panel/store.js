@@ -10,11 +10,12 @@
 //                  when the browser exits, which is exactly the lifetime the
 //                  manifest should have.
 //
-// Epoch: 'sidesavant:epoch' is a uuid in session storage. On boot the store
-// reads it (creating one when it is missing) and deletes documents that do not
-// belong to the current epoch. After a restart the epoch is gone, so old IDB
-// records are removed on the first boot; within one browser session the epoch
-// is stable and nothing is swept.
+// Epoch: 'sidesavant:epoch' is a uuid in session storage. On boot (panel.js
+// calls boot() only after the mount token is verified) the store reads it,
+// creating one when it is missing, and deletes documents that do not belong to
+// the current epoch. After a restart the epoch is gone, so old IDB records are
+// removed on the first boot; within one browser session the epoch is stable and
+// nothing is swept.
 //
 // Everything degrades quietly: no indexedDB or no storage.session means the
 // helpers resolve to null / [] / 0 / false instead of throwing.
@@ -536,8 +537,8 @@
   const root = typeof window !== 'undefined' ? window : globalThis;
   root.SideSavantStore = api;
 
-  // The panel loads this file at boot (panel.html, before panel.js), so the
-  // epoch sweep starts without anyone having to call it. Failures are silent:
-  // a missing indexedDB or session storage simply leaves the Stack empty.
-  boot();
+  // The epoch sweep is not started here: panel.js calls boot() only after
+  // authorizeMount() succeeds, so a tokenless framed panel cannot delete Stack
+  // data. Failures are silent: a missing indexedDB or session storage simply
+  // leaves the Stack empty.
 })();

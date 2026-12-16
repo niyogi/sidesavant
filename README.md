@@ -56,7 +56,7 @@ One key powers everything: chat, summaries, ad decisions, and legalese detection
 - **Every request goes straight to Subquadratic** at `https://api.subq.ai`. There is no SideSavant server, no proxy, no middleman.
 - **No tracking, no analytics, no telemetry.** No third-party scripts, no remote fonts, no pixels.
 - **Your key, conversations, drafts, and attachments stay in this browser** in `chrome.storage`. The key is only ever sent as the `Authorization` header to Subquadratic.
-- **The extension asks for exactly one host permission:** `api.subq.ai`.
+- **Host permissions:** `https://api.subq.ai/*`, `http://*/*`, and `https://*/*`. The first is the SubQ API; the broad pair is what lets the Stack read the tabs you already have open and lets the panel run on whatever page you visit. They add no endpoints - `api.subq.ai` is still the only network destination - and there are no optional or runtime-requested permissions.
 - **Data retention:** SubQ deletes request inputs and outputs within 60 days by default. If you want nothing stored at all, enable **ZDR (zero data retention)** in the [Subquadratic console](https://console.subq.ai/settings) - with ZDR on, requests work normally and nothing is kept afterward. More in the [data retention docs](https://docs.subq.ai/using-the-api/data-retention/).
 
 ## The repository

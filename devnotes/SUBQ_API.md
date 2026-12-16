@@ -379,8 +379,12 @@ bounded by `AbortSignal.timeout(60000)`. There are no retries or backoff.
   replacing it in another surface immediately updates the notice in every open
   panel.
 - **The only network endpoint the extension contacts is `https://api.subq.ai`.**
-  The manifest declares exactly one host permission, `https://api.subq.ai/*`.
-  There is no analytics, telemetry, font CDN, or third-party script loading:
+  The manifest declares three host permissions: `https://api.subq.ai/*` for the
+  SubQ API, plus `http://*/*` and `https://*/*`. The broad pair exists because
+  the Stack reads the tabs the user already has open (and the content script
+  and panel run on ordinary pages); it is declared at install rather than
+  requested at runtime, and it does not add any network destination. There is
+  no analytics, telemetry, font CDN, or third-party script loading:
   Timeless fonts (`extension/fonts/`), `marked`, and `DOMPurify`
   (`extension/panel/vendor/`) are bundled locally.
 - Page content is only sent to SubQ as part of a chat or Snap request the user
