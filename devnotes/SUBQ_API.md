@@ -222,7 +222,7 @@ by question name; each value is a typed question:
 | `choice` | Pick one option |
 | `score` | A numeric score |
 
-SideSavant currently only uses `noul`.
+SideSavant uses `noul` for quick actions and legal detection, and `choice` (reading `choice`, `probabilities`, and `confidence`) for browser-use element selection.
 
 ### Answers
 

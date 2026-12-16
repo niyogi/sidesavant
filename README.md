@@ -17,6 +17,7 @@ Open it with the **S** in your toolbar or **⌥S** / **Alt+S** on any page.
 | **Remove ads** | Snap looks at the page's suspicious little rectangles, decides which are ads, and hides them. Turn it on and it runs as pages load; Undo is one click. |
 | **Read legalese** | Terms, privacy policies, licenses, contracts: detect them on load, then get a plain-English version in the panel. |
 | **Explain a selection** | Highlight anything, hover the little S, and choose **Explain this**. The panel opens and answers with the selection and the page in context. |
+| **Act on the page** | Ask it to fill a form, search a site, add something to a cart, or head to a new site and keep going. Savant plans the next move, Snap picks the control, missing details are asked for (and remembered), and payment/delete/send steps stop for your confirmation. |
 | **Remember the good parts** | Past conversations are archived locally and come back from the history icon, ready to continue. |
 | **Keep tabs apart** | One panel per tab, one conversation per tab, one draft per tab. Your work tab never hears about your recipe tab. |
 | **Bring files** | Text files and images ride along, stored locally in the extension. |

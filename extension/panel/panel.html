@@ -72,12 +72,19 @@
         </svg>
         <span class="chip-label">Ask selection</span>
       </button>
+      <button class="chip" type="button" data-action="act" title="Run a browser task with Savant and Snap">
+        <svg class="chip-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4.2 2.6l8.2 5.1-3.7.9-1.8 3.5z"/>
+        </svg>
+        <span class="chip-label">Act</span>
+      </button>
     </div>
 
     <main class="chat" id="chat">
       <section class="empty" id="empty">
         <h1 class="empty-title">Ask this page<br><em>anything.</em></h1>
         <p class="empty-sub">SideSavant reads the page beside you. Every tab keeps its own conversation.</p>
+        <p class="empty-hint">Need it to <em>do</em> something? Type it and press <strong>Act</strong> - “fill this form”, “search this site for…”, “add this to my cart”.</p>
         <div class="suggestions" id="suggestions">
           <button class="suggestion" type="button" data-prompt="Give me the gist of this page in a few sentences.">
             <span>Give me the gist of this page</span><span class="suggestion-arrow" aria-hidden="true">→</span>
@@ -98,6 +105,46 @@
       <button class="notice-action" id="notice-action" type="button" hidden></button>
       <button class="notice-dismiss" id="notice-dismiss" type="button" aria-label="Dismiss">×</button>
     </div>
+
+    <section class="agent-dock" id="agent-dock" hidden aria-label="Page task">
+      <div class="agent-card">
+        <div class="agent-head">
+          <span class="agent-mark" aria-hidden="true">S</span>
+          <span class="agent-goal" id="agent-goal"></span>
+          <button class="agent-mini" id="agent-pause" type="button">Pause</button>
+          <button class="agent-mini agent-stop" id="agent-stop" type="button">Stop</button>
+        </div>
+        <div class="agent-status" id="agent-status" role="status"></div>
+        <ol class="agent-steps" id="agent-steps" aria-label="Task steps"></ol>
+      </div>
+
+      <form class="agent-question" id="agent-question" hidden aria-labelledby="agent-q-title">
+        <div class="agent-q-title" id="agent-q-title"></div>
+        <div class="agent-q-note" id="agent-q-note"></div>
+        <div class="agent-fields" id="agent-fields"></div>
+        <div class="agent-q-actions">
+          <button class="agent-btn ghost" id="agent-q-cancel" type="button">Cancel task</button>
+          <button class="agent-btn primary" id="agent-q-submit" type="submit">Continue</button>
+        </div>
+      </form>
+
+      <div class="agent-confirm" id="agent-confirm" role="alertdialog" aria-labelledby="agent-confirm-title" aria-describedby="agent-confirm-body" hidden>
+        <div class="agent-confirm-title" id="agent-confirm-title"></div>
+        <p class="agent-confirm-body" id="agent-confirm-body"></p>
+        <div class="agent-q-actions">
+          <button class="agent-btn ghost" id="agent-confirm-no" type="button">Cancel</button>
+          <button class="agent-btn primary" id="agent-confirm-yes" type="button">Do it</button>
+        </div>
+      </div>
+
+      <div class="agent-resume" id="agent-resume" hidden>
+        <p class="agent-resume-text" id="agent-resume-text"></p>
+        <div class="agent-q-actions">
+          <button class="agent-btn ghost" id="agent-resume-no" type="button">Discard</button>
+          <button class="agent-btn primary" id="agent-resume-yes" type="button">Resume</button>
+        </div>
+      </div>
+    </section>
 
     <footer class="composer-wrap">
       <div class="attachments" id="attachments" hidden></div>
@@ -236,6 +283,8 @@
   <script src="api.js"></script>
   <script src="../common/prefs.js"></script>
   <script src="../common/ads.js"></script>
+  <script src="../common/actions.js"></script>
+  <script src="agent.js"></script>
   <script src="panel.js"></script>
 </body>
 </html>

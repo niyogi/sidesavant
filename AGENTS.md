@@ -34,7 +34,7 @@ Ownership is split three ways:
 - Chat: `subq-savant-1.4` on `POST /v1/chat/completions` (`stream: true`).
   Only `choices[0].delta.content` is shown; reasoning deltas are not printed.
 - Decisions: `subq-snap-1.3` on `POST /v1/systemone`, with `state` plus named
-  `questions` (`noul`, `choice`, `score`). SideSavant uses `noul`.
+  `questions` (`noul`, `choice`, `score`). Quick actions use `noul`; the browser-use element picker uses `choice` and reads `choice`, `probabilities`, and `confidence`.
   Answers are read as `answers.<question>.noul`.
 - Key check: `GET /v1/models` with `Authorization: Bearer <key>`.
 - One API key serves both models. It is stored in `chrome.storage.local`
@@ -69,8 +69,9 @@ All in `chrome.storage`, nothing on a server:
 - `local`: `sidesavant:apiKey`, `sidesavant:panelWidth`,
   `sidesavant:attachments:<tabId>`, `sidesavant:history` (archived
   conversations for the history sheet), `sidesavant:mount:<mountId>` (the
-  boot-time token check), and the preference keys
-  `sidesavant:autoHideAds`, `sidesavant:autoLegalSummary`,
+  boot-time token check), `sidesavant:task:<tabId>` (the live browser-use
+  task), `sidesavant:profile` (non-sensitive form answers), and the
+  preference keys `sidesavant:autoHideAds`, `sidesavant:autoLegalSummary`,
   `sidesavant:excludedDomains`, `sidesavant:prefsSurveyed`
 - `session`: `sidesavant:chat:<tabId>` (includes a conversation id so history
   recall survives navigation), `sidesavant:draft:<tabId>`
@@ -117,6 +118,32 @@ the Settings sheet write the same keys, so they stay in sync through
   only, capped at 30 records and ~3 MB. Page context is deliberately not
   archived; it is rebuilt on the next send. The history icon in the panel's top
   right recalls a record, and the next message continues from there.
+
+## Browser-use agent
+
+The agent in `panel/agent.js` operates the page with a strict split:
+
+- **Savant plans** exactly one action per turn from a page snapshot
+  (`SubQ.complete`, strict JSON schema).
+- **Snap selects** the element a target description means (`SubQ.snap`, a
+  choice question plus a risk gate). The content script's element map is a
+  resolution table, not a scoring heuristic: ids are ephemeral per snapshot and
+  every action is fingerprint-checked before the DOM is touched.
+- **The content script executes** (`snapshotInteractive`, `executeAgentAction`)
+  and is still the only code that mutates the page.
+- **The panel owns** the task record, question/confirm cards, resume, and
+  budgets (`sidesavant:task:<tabId>` in local storage, because content scripts
+  cannot read session storage and must find the task after navigation).
+
+Hard rules: one work lane (no chat send while the agent runs, no agent while a
+reply streams); never put field values into planner messages or the persisted
+task (non-sensitive answers go to `sidesavant:profile`, sensitive ones stay in
+memory and are relayed to the executor through a short-lived
+`sidesavant:actvalue:<ref>` key deleted on read); risky or non-search submit
+actions require the confirmation card; pending actions are never replayed
+blindly after navigation; auto-resume only for an agent-caused navigation with
+step/resume/no-progress caps, and a cross-site goal hands the task to a
+focused new tab. Details in `devnotes/BROWSER_USE.md`.
 
 ## Design rules
 

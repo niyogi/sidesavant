@@ -358,6 +358,403 @@
     return { restored: count };
   }
 
+  // ── Browser-use primitives ───────────────────────────────────────────────
+  // The panel plans and decides; this script is the eyes and hands. Element
+  // ids are ephemeral to one snapshot, and every action is checked against the
+  // fingerprint captured when that snapshot was taken.
+
+  const AGENT_CONTROL_SELECTOR = [
+    'a[href]', 'button', 'input:not([type="hidden"])', 'textarea', 'select',
+    '[contenteditable="true"]', '[role="button"]', '[role="link"]',
+    '[role="textbox"]', '[role="searchbox"]', '[role="combobox"]',
+    '[role="checkbox"]', '[role="radio"]', '[role="switch"]', '[role="tab"]',
+    '[role="menuitem"]', 'summary',
+  ].join(',');
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  let agentSeq = 0;
+  let activeAgentSnapshot = '';
+  // A resolution table, not a decision. Snap scores the numbered descriptors and
+  // picks one; this binds that id to the exact node it scored, so a stale or
+  // ambiguous label can never resolve to a different element by accident.
+  const agentElements = new Map();
+  let highlightHost = null;
+  let highlightTimer = null;
+
+  function accessibleName(el) {
+    let text = '';
+    try {
+      text = el.getAttribute('aria-label') || '';
+      if (!text) {
+        const ids = String(el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+        if (ids.length) text = ids.map((id) => document.getElementById(id)?.textContent || '').join(' ');
+      }
+      if (!text && el.labels && el.labels.length) text = el.labels[0].textContent || '';
+      if (!text) text = el.getAttribute('placeholder') || el.getAttribute('alt') || el.getAttribute('title') || '';
+      if (!text && (el.tagName === 'INPUT' || el.tagName === 'BUTTON') && ['submit', 'button'].includes((el.type || '').toLowerCase())) text = el.value || '';
+      // Never let a field's contents become its label. innerText is only a
+      // label source for ordinary elements like links and buttons.
+      if (!text && !['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) && !el.isContentEditable) {
+        text = el.innerText || el.textContent || '';
+      }
+    } catch (_) {
+      text = '';
+    }
+    return String(text).replace(/\s+/g, ' ').trim().slice(0, 120);
+  }
+
+  function fingerprintOf(el, label) {
+    const rect = el.getBoundingClientRect();
+    return [
+      el.tagName,
+      (el.getAttribute('type') || '').toLowerCase(),
+      el.getAttribute('name') || '',
+      label || '',
+      Math.round(rect.width) + 'x' + Math.round(rect.height),
+    ].join('|');
+  }
+
+  function agentDescriptor(el, id, rect, inViewport, inDialog) {
+    const label = accessibleName(el);
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    let href = '';
+    if (el.tagName === 'A') {
+      try {
+        const url = new URL(el.href);
+        href = (url.origin + url.pathname).slice(0, 160);
+      } catch (_) {
+        href = '';
+      }
+    }
+    return {
+      id,
+      tag: el.tagName.toLowerCase(),
+      role: el.getAttribute('role') || '',
+      type,
+      name: el.getAttribute('name') || '',
+      label,
+      placeholder: el.getAttribute('placeholder') || '',
+      autocomplete: el.getAttribute('autocomplete') || '',
+      href,
+      checked: el.tagName === 'INPUT' && (type === 'checkbox' || type === 'radio') ? Boolean(el.checked) : null,
+      required: Boolean(el.required || el.getAttribute('aria-required') === 'true'),
+      options: el.tagName === 'SELECT' ? Array.from(el.options).slice(0, 8).map((o) => (o.textContent || '').trim()).filter(Boolean) : [],
+      editable: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable,
+      area: Math.round(rect.width * rect.height),
+      inViewport,
+      inDialog,
+      fingerprint: fingerprintOf(el, label),
+    };
+  }
+
+  function pageDigest(limit) {
+    const cap = limit || 1600;
+    if (!document.body) return '';
+    const parts = [];
+    let total = 0;
+    try {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode()) && total < cap) {
+        const text = String(node.nodeValue || '').replace(/\s+/g, ' ').trim();
+        if (!text) continue;
+        const parent = node.parentElement;
+        if (!parent || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG|CANVAS)$/.test(parent.tagName)) continue;
+        parts.push(text);
+        total += text.length + 1;
+      }
+    } catch (_) {
+      return '';
+    }
+    return parts.join(' ').slice(0, cap);
+  }
+
+  function snapshotInteractive() {
+    const started = performance.now();
+    const BUDGET_MS = 3500;
+    const MAX_SCANNED = 6000;
+    const MAX_COLLECTED = 240;
+    agentSeq += 1;
+    activeAgentSnapshot = 'a' + agentSeq;
+    agentElements.clear();
+
+    const collected = [];
+    const seen = new Set();
+    let nodes = [];
+    try {
+      nodes = document.querySelectorAll(AGENT_CONTROL_SELECTOR);
+    } catch (_) {
+      nodes = [];
+    }
+
+    let scanned = 0;
+    for (const el of nodes) {
+      if (scanned >= MAX_SCANNED || collected.length >= MAX_COLLECTED || performance.now() - started > BUDGET_MS) break;
+      scanned += 1;
+      if (!el || seen.has(el)) continue;
+      seen.add(el);
+      if (host && (el === host || host.contains(el))) continue;
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      let visible = false;
+      try {
+        visible = typeof el.checkVisibility === 'function'
+          ? el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+          : isVisible(el);
+      } catch (_) {
+        visible = false;
+      }
+      if (!visible) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 6 || rect.height < 6) continue;
+      const inViewport = rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth;
+      const inDialog = Boolean(el.closest('dialog[open], [aria-modal="true"]'));
+      collected.push({ el, rect, inViewport, inDialog });
+    }
+
+    // A modal owns the page while it is open; otherwise on-screen first.
+    collected.sort((a, b) => (Number(b.inDialog) - Number(a.inDialog))
+      || (Number(b.inViewport) - Number(a.inViewport))
+      || (a.rect.top - b.rect.top));
+
+    const elements = collected.slice(0, 120).map((item, index) => {
+      const id = 'e' + index;
+      const descriptor = agentDescriptor(item.el, id, item.rect, item.inViewport, item.inDialog);
+      agentElements.set(id, { el: item.el, fingerprint: descriptor.fingerprint });
+      return descriptor;
+    });
+
+    const digest = pageDigest(1600);
+
+    return {
+      snapshotId: activeAgentSnapshot,
+      meta: {
+        url: location.href,
+        title: document.title || '',
+        domain: location.hostname,
+        h1: (document.querySelector('h1')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+      },
+      digest,
+      elements,
+      truncated: collected.length > elements.length,
+    };
+  }
+
+  function ensureHighlight() {
+    if (highlightHost) return;
+    highlightHost = document.createElement('div');
+    highlightHost.id = 'sidesavant-agent-highlight';
+    highlightHost.style.cssText = 'all:initial;position:fixed;left:0;top:0;z-index:2147483646;pointer-events:none;display:none;';
+    const shadow = highlightHost.attachShadow({ mode: 'closed' });
+    const style = document.createElement('style');
+    style.textContent = `
+      :host { all: initial; }
+      .ring {
+        position: fixed; border: 2px solid #0834bc; border-radius: 4px;
+        box-shadow: 0 0 0 3px rgba(8,52,188,.14); pointer-events: none;
+        transition: opacity 120ms ease;
+      }
+      .label {
+        position: fixed; background: #141311; color: #faf9f6;
+        font: 10px/1.2 -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif;
+        padding: 3px 6px; border-radius: 5px; white-space: nowrap;
+        max-width: 260px; overflow: hidden; text-overflow: ellipsis;
+        pointer-events: none;
+      }
+    `;
+    const ring = document.createElement('div');
+    ring.className = 'ring';
+    const label = document.createElement('div');
+    label.className = 'label';
+    shadow.append(style, ring, label);
+    highlightHost.__ring = ring;
+    highlightHost.__label = label;
+    (document.documentElement || document.body).appendChild(highlightHost);
+  }
+
+  function highlightElement(el, label) {
+    if (!el || !el.isConnected) return;
+    try {
+      ensureHighlight();
+      const rect = el.getBoundingClientRect();
+      const ring = highlightHost.__ring;
+      const tag = highlightHost.__label;
+      ring.style.left = Math.max(0, rect.left - 3) + 'px';
+      ring.style.top = Math.max(0, rect.top - 3) + 'px';
+      ring.style.width = Math.max(0, rect.width + 6) + 'px';
+      ring.style.height = Math.max(0, rect.height + 6) + 'px';
+      tag.textContent = label || accessibleName(el) || el.tagName.toLowerCase();
+      tag.style.left = Math.max(6, Math.min(window.innerWidth - 200, rect.left)) + 'px';
+      tag.style.top = (rect.top > 26 ? rect.top - 23 : rect.bottom + 5) + 'px';
+      highlightHost.style.display = 'block';
+      clearTimeout(highlightTimer);
+      highlightTimer = setTimeout(() => { highlightHost.style.display = 'none'; }, 1400);
+    } catch (_) {
+      /* decoration only */
+    }
+  }
+
+  async function executeAgentAction(payload = {}) {
+    const kind = String(payload.kind || '');
+    if (kind === 'navigate') {
+      let url = '';
+      try {
+        const parsed = new URL(String(payload.url || ''));
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') url = parsed.href;
+      } catch (_) {
+        url = '';
+      }
+      if (!url) return { ok: false, error: 'Only http(s) navigation is allowed.' };
+      location.href = url;
+      return { ok: true, navigating: true, url };
+    }
+    if (kind === 'scroll') {
+      const before = window.scrollY;
+      try { window.scrollBy({ top: Math.round(window.innerHeight * 0.8), behavior: 'instant' }); } catch (_) { window.scrollBy(0, Math.round(window.innerHeight * 0.8)); }
+      await sleep(250);
+      return { ok: true, changed: window.scrollY !== before, url: location.href };
+    }
+    if (!['click', 'type', 'select', 'submit'].includes(kind)) return { ok: false, error: 'Unsupported action.' };
+    if (payload.snapshotId !== activeAgentSnapshot) return { ok: false, error: 'stale', message: 'The page changed. Take a fresh look.' };
+
+    const record = agentElements.get(String(payload.elementId || ''));
+    if (!record) return { ok: false, error: 'missing', message: 'That element is gone.' };
+    const el = record.el;
+    if (!el.isConnected) return { ok: false, error: 'missing', message: 'That element is gone.' };
+    if (!isVisible(el)) return { ok: false, error: 'hidden', message: 'That element is no longer visible.' };
+    if (fingerprintOf(el, accessibleName(el)) !== record.fingerprint) {
+      return { ok: false, error: 'stale', message: 'That element changed since I looked.' };
+    }
+
+    highlightElement(el, payload.intent || '');
+    try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (_) { /* noop */ }
+    await sleep(120);
+
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    const autocomplete = (el.getAttribute('autocomplete') || '').toLowerCase();
+    const localSensitive = window.SideSavantActions
+      ? window.SideSavantActions.sensitiveField({
+        type,
+        autocomplete,
+        name: el.getAttribute('name') || '',
+        label: accessibleName(el),
+      })
+      : false;
+    const sensitive = type === 'password' || autocomplete.startsWith('cc-') || localSensitive;
+    if (sensitive && kind === 'type' && !payload.sensitiveAllowed) {
+      return { ok: false, error: 'sensitive', message: 'That field holds a password or payment detail.' };
+    }
+
+    if (kind === 'click') {
+      if (el.tagName === 'A' && el.target === '_blank') {
+        return { ok: false, error: 'new-tab', href: el.href, message: 'That link opens a new tab; I can go there directly instead.' };
+      }
+      const before = location.href;
+      let mutations = 0;
+      const observer = new MutationObserver((records) => { mutations += records.length; });
+      try { observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true }); } catch (_) { /* noop */ }
+      try { el.focus(); } catch (_) { /* noop */ }
+      el.click();
+      await sleep(420);
+      try { observer.disconnect(); } catch (_) { /* noop */ }
+      if (!mutations && location.href === before) {
+        // Some sites listen for the pointer sequence, not the click event.
+        try {
+          const opts = { bubbles: true, cancelable: true, view: window };
+          el.dispatchEvent(new PointerEvent('pointerdown', opts));
+          el.dispatchEvent(new MouseEvent('mousedown', opts));
+          el.dispatchEvent(new PointerEvent('pointerup', opts));
+          el.dispatchEvent(new MouseEvent('mouseup', opts));
+        } catch (_) { /* noop */ }
+        await sleep(180);
+      }
+      return { ok: true, changed: mutations > 0 || location.href !== before, url: location.href };
+    }
+
+    if (kind === 'type') {
+      const editable = ['INPUT', 'TEXTAREA'].includes(el.tagName) || el.isContentEditable;
+      if (!editable) return { ok: false, error: 'not-editable', message: 'That is not a text field.' };
+      let value = String(payload.value == null ? '' : payload.value);
+      if (payload.valueRef) {
+        // Typed text is relayed through extension storage, never through the
+        // page-visible postMessage channel.
+        const key = 'sidesavant:actvalue:' + String(payload.valueRef);
+        const saved = await new Promise((resolve) => {
+          try {
+            chrome.storage.local.get(key, (got) => {
+              void chrome.runtime.lastError;
+              resolve(got && got[key]);
+            });
+          } catch (_) {
+            resolve(null);
+          }
+        });
+        try { chrome.storage.local.remove(key); } catch (_) { /* noop */ }
+        if (!saved || typeof saved.value !== 'string' || Date.now() - (Number(saved.at) || 0) > 60000) {
+          return { ok: false, error: 'value-lost', message: 'The text expired before it reached the field.' };
+        }
+        value = saved.value;
+      }
+      try { el.focus(); } catch (_) { /* noop */ }
+      if (el.isContentEditable) {
+        try { document.execCommand('insertText', false, value); } catch (_) { el.textContent = value; }
+      } else {
+        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype
+          : el.tagName === 'INPUT' ? HTMLInputElement.prototype : null;
+        try {
+          if (proto) {
+            const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+            setter.call(el, value);
+          } else {
+            el.value = value;
+          }
+        } catch (_) {
+          el.value = value;
+        }
+      }
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      await sleep(100);
+      return { ok: true, changed: true, url: location.href };
+    }
+
+    if (kind === 'select') {
+      if (el.tagName !== 'SELECT') return { ok: false, error: 'not-a-select', message: 'That is not a dropdown.' };
+      const wanted = String(payload.value || '').trim().toLowerCase();
+      const options = Array.from(el.options);
+      const option = options.find((o) => (o.value || '').toLowerCase() === wanted || (o.textContent || '').trim().toLowerCase() === wanted)
+        || options.find((o) => (o.textContent || '').toLowerCase().includes(wanted));
+      if (!option) {
+        return { ok: false, error: 'no-option', options: options.slice(0, 12).map((o) => (o.textContent || '').trim()) };
+      }
+      el.value = option.value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      await sleep(100);
+      return { ok: true, changed: true, url: location.href };
+    }
+
+    // submit
+    const form = el.form || el.closest('form');
+    if (form) {
+      const submitter = (el.tagName === 'BUTTON' || (el.tagName === 'INPUT' && ['submit', 'image'].includes(type))) ? el : null;
+      try {
+        if (typeof form.requestSubmit === 'function') form.requestSubmit(submitter || undefined);
+        else form.submit();
+      } catch (_) {
+        try { el.click(); } catch (_) { form.submit(); }
+      }
+      await sleep(350);
+      return { ok: true, url: location.href };
+    }
+    try { el.focus(); } catch (_) { /* noop */ }
+    for (const key of ['keydown', 'keypress', 'keyup']) {
+      el.dispatchEvent(new KeyboardEvent(key, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    }
+    await sleep(350);
+    return { ok: true, url: location.href };
+  }
+
   // ── Page-load automation ─────────────────────────────────────────────────
   // The panel is not required. When the user opts in, the content script asks
   // the worker to run Snap (it cannot call the API directly under MV3), then
@@ -466,10 +863,7 @@
   async function autoDetectLegalese() {
     try {
       if (open || !document.body) return;
-      const sample = String(document.body.innerText || '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 7000);
+      const sample = pageDigest(7000);
       if (sample.length < 600) return;
       const response = await snapViaWorker({
         state: 'PAGE TITLE: ' + (document.title || '') + '\nURL: ' + location.href + '\n\n' + sample,
@@ -496,6 +890,43 @@
       });
     } catch (_) {
       /* silent */
+    }
+  }
+
+  // After a navigation that an agent caused, the panel is gone. Re-open it so
+  // the task can continue. Only auto-open when there is a pending action or we
+  // were explicitly navigating; a paused task waits for a manual open.
+  async function maybeResumeTask() {
+    if (open) return;
+    const resume = async () => {
+      const info = await whoami();
+      if (!info || info.tabId == null) return;
+      const key = 'sidesavant:task:' + info.tabId;
+      let task = null;
+      // The tab that handed this task off may still be writing the record.
+      for (let attempt = 0; attempt < 3 && !task; attempt += 1) {
+        if (attempt) await sleep(400);
+        const got = await localGet(key);
+        task = got[key];
+      }
+      if (!task || typeof task !== 'object') return;
+      if (task.status !== 'running' && task.status !== 'navigating') return;
+      if (Date.now() - (Number(task.updatedAt) || 0) > SideSavantActions.TASK_TTL_MS) {
+        try { chrome.storage.local.remove(key); } catch (_) { /* noop */ }
+        return;
+      }
+      const recent = task.pending && Date.now() - (Number(task.pending.dispatchedAt) || 0) < 20000;
+      if (!recent) return;
+      show();
+    };
+    if (document.visibilityState === 'visible') {
+      void resume();
+    } else {
+      document.addEventListener('visibilitychange', function onVisible() {
+        if (document.visibilityState !== 'visible') return;
+        document.removeEventListener('visibilitychange', onVisible);
+        void resume();
+      });
     }
   }
 
@@ -541,6 +972,19 @@
   }
 
   // ── Panel host ────────────────────────────────────────────────────────────
+
+  function whoami() {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'sidesavant:whoami' }, (response) => {
+          void chrome.runtime.lastError;
+          resolve(response && response.tabId != null ? response : null);
+        });
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
 
   function buildPanel() {
     host = document.createElement('div');
@@ -632,15 +1076,10 @@
 
     if (tabId != null) start();
     else {
-      try {
-        chrome.runtime.sendMessage({ type: 'sidesavant:whoami' }, (res) => {
-          void chrome.runtime.lastError;
-          tabId = res && res.tabId != null ? res.tabId : null;
-          start();
-        });
-      } catch (_) {
+      void whoami().then((info) => {
+        tabId = info && info.tabId != null ? info.tabId : null;
         start();
-      }
+      });
     }
   }
 
@@ -957,6 +1396,24 @@
       case 'page:hide':
         post('page:hide-result', hideByIds(payload && payload.scanId, payload && payload.ids));
         break;
+      case 'page:agent-snapshot':
+        try {
+          post('page:agent-snapshot', snapshotInteractive());
+        } catch (error) {
+          console.warn('[SideSavant] snapshot failed', error);
+          post('page:agent-snapshot', { error: error && error.message ? error.message : 'snapshot failed' });
+        }
+        break;
+      case 'page:agent-act':
+        void executeAgentAction(payload || {})
+          .then((result) => post('page:agent-act-result', result))
+          .catch((error) => post('page:agent-act-result', { ok: false, error: error.message || 'action failed' }));
+        break;
+      case 'page:agent-highlight': {
+        const record = agentElements.get(String((payload && payload.elementId) || ''));
+        if (record) highlightElement(record.el, (payload && payload.label) || '');
+        break;
+      }
       case 'page:undo-hide':
         post('page:undo-result', undoHidden());
         break;
@@ -1023,6 +1480,7 @@
 
   // Opt-in page-load automation. It must never block the rest of the page.
   void runAutomation();
+  void maybeResumeTask();
 
   // Flipping a switch on while the page is already open should work without a
   // reload, as long as automation has not begun yet.

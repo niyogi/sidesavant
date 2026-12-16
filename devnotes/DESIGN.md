@@ -476,3 +476,9 @@ The picker is a second closed-shadow surface on the page, not part of the panel.
 History reuses the settings sheet language exactly: paper surface, hairline border, serif title, rows separated by air rather than boxes. Each record is a serif title (two-line clamp) over a 9.5 px metadata line - domain, a 2 px dot, relative time - with a small blue-tinted **Current** marker. The empty state is two sentences, not an illustration. **New chat** is the only filled button, pinned to the footer above a one-line local-storage note.
 
 Automation adds no new page furniture: hidden ads simply disappear, and the panel's existing action card is the only feedback (with Undo). The legal-page automation uses the panel itself as its surface.
+
+## 13. Browser-use dock
+
+The agent uses the panel's existing vocabulary rather than a new mode. A fourth chip, **Act**, sits beside the quick actions. While a task exists, a compact card above the composer carries the serif goal line, a 10 px status, Pause/Stop mini-buttons, and the last four steps as one-line records with a green check or a dot. The card scrolls inside a 55dvh cap so a six-field question can never push the composer off-screen.
+
+Question, confirmation, and resume cards share one `paper-2` surface with a 11 px radius: serif title, hairline-separated fields, then a right-aligned ghost/primary pair. The confirmation is an `alertdialog` with Cancel focused first and a verb label ("Submit" or "Confirm"), not a vague "Do it". The question card names the origin, marks private fields, and says which answers are remembered. Nothing in the dock uses an eyebrow, an emoji, or a gradient.

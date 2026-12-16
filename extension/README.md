@@ -19,6 +19,9 @@ Open it with the toolbar **S** icon or **⌥S / Alt+S**.
   panel with the page as context.
 - **History.** Conversations are archived locally and recallable from the
   history icon in the panel.
+- **Browser use.** Ask it to fill a form, search a site, add to a cart, or
+  navigate and continue. Savant plans each step, Snap picks the element, and
+  risky actions wait for confirmation.
 - **Local by design.** The API key, chat history, drafts, and attachments stay
   in `chrome.storage` in this browser. The only network endpoint is
   `https://api.subq.ai`.

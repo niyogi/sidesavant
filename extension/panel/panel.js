@@ -96,6 +96,7 @@
     attachments: [],
     busy: false,
     sending: false,
+    detecting: false,
     actionBusy: false,
     abort: null,
     lastContextKey: '',
@@ -319,6 +320,7 @@
         try { els.input.focus(); } catch (_) {}
         break;
       case 'host:hidden':
+        if (window.SideSavantAgent) window.SideSavantAgent.pause();
         void saveDraft();
         break;
       default:
@@ -936,6 +938,7 @@
 
   async function recallConversation(id) {
     if (state.switching) return;
+    if (window.SideSavantAgent && window.SideSavantAgent.isActive()) window.SideSavantAgent.stop();
     const record = (state.history || []).find((item) => item.id === id);
     if (!record) return;
     if (record.id === state.conversationId) {
@@ -974,6 +977,7 @@
 
   async function newChat() {
     if (state.switching) return;
+    if (window.SideSavantAgent && window.SideSavantAgent.isActive()) window.SideSavantAgent.stop();
     state.switching = true;
     try {
       await settleStream();
@@ -1236,10 +1240,34 @@
 
   async function send(rawText, options = {}) {
     if (state.busy || state.sending) return;
+    if (window.SideSavantAgent && window.SideSavantAgent.isBusy()) {
+      toast('Finish or stop the page task first.');
+      return;
+    }
     const text = String(rawText || '').trim();
     const files = state.attachments.slice();
     const draftAtStart = els.input.value;
     if (!text && !files.length) return;
+    if (options.allowAgent && text && !state.detecting) {
+      state.detecting = true;
+      let acts = false;
+      try {
+        acts = await looksLikeAction(text);
+      } finally {
+        state.detecting = false;
+      }
+      if (acts) {
+        const started = await window.SideSavantAgent.start(text);
+        if (!started) return;
+        if (els.input.value.trim() === text) {
+          els.input.value = '';
+          autosize();
+          updateSendState();
+          void saveDraft();
+        }
+        return;
+      }
+    }
     state.sending = true;
     try {
       if (!(await ensureKey())) return;
@@ -1429,6 +1457,10 @@
 
   async function stripAds(chip) {
     if (state.busy || state.sending || state.actionBusy) return;
+    if (window.SideSavantAgent && window.SideSavantAgent.isBusy()) {
+      toast('Finish or stop the page task first.');
+      return;
+    }
     state.actionBusy = true;
     try {
       if (!(await ensureKey())) return;
@@ -1498,6 +1530,35 @@
 
   // ── Composer helpers ────────────────────────────────────────────────────
 
+  const ACTION_HINT = /\b(fill|click|press|type|select|choose|search|find|add to cart|add to bag|buy|open|go to|navigate|submit|log ?in|sign ?in|sign ?up|book|order|download|upload|scroll|remove|delete|apply)\b/i;
+
+  // A cheap prefilter keeps ordinary chat from paying for a Snap call. When
+  // the message does look imperative, Snap decides whether it is a request to
+  // operate the page or just a question about it.
+  async function looksLikeAction(text) {
+    if (!ACTION_HINT.test(text)) return false;
+    try {
+      const response = await SubQ.snap({
+        state: 'PAGE: ' + ((state.page && state.page.meta && state.page.meta.title) || '') + '\nUSER MESSAGE: ' + text,
+        questions: {
+          act: {
+            type: 'noul',
+            instructions: 'Is the user asking SideSavant to interact with the page (click, type, fill, search, navigate, add to cart) rather than asking a question about its content?',
+            criteria: {
+              true: 'An imperative request to operate the browser or the page',
+              false: 'A question, summary request, or conversation about the page',
+            },
+          },
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+      const value = response && response.answers && response.answers.act && response.answers.act.noul;
+      return typeof value === 'number' && value >= 0.65;
+    } catch (_) {
+      return false;
+    }
+  }
+
   function composerHasWork() {
     return Boolean(els.input.value.trim() || state.attachments.length);
   }
@@ -1507,6 +1568,16 @@
   // otherwise keep the user's work and put the prompt somewhere safe.
   function handleAutoPrompt(prompt) {
     if (!prompt || !prompt.text) return;
+    if (window.SideSavantAgent && window.SideSavantAgent.isActive()) {
+      const existing = els.input.value.replace(/\s*$/, '');
+      if (!existing) els.input.value = prompt.text;
+      else if (!existing.includes(prompt.text)) els.input.value = existing + '\n\n' + prompt.text;
+      autosize();
+      updateSendState();
+      els.input.focus();
+      toast('A page task is active; the prompt is in the composer.');
+      return;
+    }
     if (state.busy || state.sending) {
       const existing = els.input.value.replace(/\s*$/, '');
       if (!existing) els.input.value = prompt.text;
@@ -1549,7 +1620,7 @@
 
   els.composer.addEventListener('submit', (event) => {
     event.preventDefault();
-    void send(els.input.value);
+    void send(els.input.value, { allowAgent: true });
   });
 
   els.input.addEventListener('input', () => {
@@ -1562,7 +1633,7 @@
   els.input.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
-      if (!state.busy) void send(els.input.value);
+      if (!state.busy) void send(els.input.value, { allowAgent: true });
     }
   });
 
@@ -1663,7 +1734,7 @@
 
   els.closeBtn.addEventListener('click', closePanel);
 
-  els.chips.addEventListener('click', (event) => {
+  els.chips.addEventListener('click', async (event) => {
     const chip = event.target.closest('.chip');
     if (!chip) return;
     const action = chip.dataset.action;
@@ -1672,6 +1743,19 @@
       void send('Summarize this page. Give me the gist in a few tight sentences, then the key points only if they add something.', { display: 'Summarize this page' });
     } else if (action === 'selection') {
       void askSelection();
+    } else if (action === 'act') {
+      const text = els.input.value.trim();
+      if (!text) {
+        toast('Describe what to do on this page first.');
+        els.input.focus();
+        return;
+      }
+      const started = await window.SideSavantAgent.start(text);
+      if (!started) return;
+      els.input.value = '';
+      autosize();
+      updateSendState();
+      void saveDraft();
     }
   });
 
@@ -1693,6 +1777,9 @@
     } else if (state.historyOpen) {
       event.preventDefault();
       closeHistory();
+    } else if (window.SideSavantAgent && window.SideSavantAgent.isActive()) {
+      event.preventDefault();
+      window.SideSavantAgent.pause();
     } else {
       event.preventDefault();
       closePanel();
@@ -1734,6 +1821,33 @@
     /* storage unavailable */
   }
 
+  // ── Agent bridge ───────────────────────────────────────────────────────
+
+  function recordAgentTurn(goal, summary) {
+    const text = String(summary || '').trim();
+    if (!text) return;
+    hideEmpty();
+    appendUserBubble('Act: ' + goal, []);
+    appendAssistantMessage(text);
+    state.messages.push({ role: 'user', text: 'Act: ' + goal, displayText: 'Act: ' + goal, at: Date.now() });
+    state.messages.push({ role: 'assistant', text, at: Date.now() });
+    void saveSession();
+  }
+
+  function configureAgent() {
+    if (!window.SideSavantAgent) return;
+    window.SideSavantAgent.configure({
+      tabId: TAB_ID,
+      request,
+      toast,
+      hideEmpty,
+      maybeShowEmpty,
+      isChatBusy: () => state.busy || state.sending,
+      getPage: () => state.page,
+      recordTurn: recordAgentTurn,
+    });
+  }
+
   // ── Boot ────────────────────────────────────────────────────────────────
 
   async function init() {
@@ -1750,9 +1864,11 @@
     const key = await SubQ.getApiKey();
     if (!key) showNotice('Add your SubQ API key to start.', 'Add key', () => openSettings(true));
     autosize();
+    if (window.SideSavantAgent) await window.SideSavantAgent.restore();
     await ensureContext();
     toHost('panel:ready', {});
   }
 
+  configureAgent();
   void init();
 })();

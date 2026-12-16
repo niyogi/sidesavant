@@ -195,6 +195,46 @@
     return { text: full };
   }
 
+  // A single non-streaming completion. The browser-use planner needs a
+  // schema-validated JSON object more than it needs token-by-token display.
+  async function complete({ messages, response_format, signal, max_tokens }) {
+    const key = await getApiKey();
+    if (!key) throw new SubQError('Add your SubQ API key to start.', 401, 'missing_key');
+
+    const body = { model: CHAT_MODEL, messages };
+    if (response_format) body.response_format = response_format;
+    if (max_tokens) body.max_tokens = max_tokens;
+
+    const response = await fetch(BASE + '/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + key,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+
+    if (!response.ok) throw new SubQError(await readError(response), response.status);
+
+    let data;
+    try {
+      data = await response.json();
+    } catch (_) {
+      throw new SubQError('SubQ returned an unexpected response.', response.status);
+    }
+    if (data && data.error) throw new SubQError(data.error.message || 'SubQ returned an error.', response.status);
+    const choice = data && data.choices && data.choices[0];
+    if (!choice) throw new SubQError('SubQ returned no answer.', response.status);
+    if (choice.message && choice.message.refusal) throw new SubQError(String(choice.message.refusal), response.status, 'refusal');
+    if (choice.finish_reason === 'length') throw new SubQError('The answer was cut off before it finished.', response.status, 'truncated');
+    return {
+      text: (choice.message && choice.message.content) || '',
+      usage: data.usage || null,
+      finishReason: choice.finish_reason || '',
+    };
+  }
+
   // One typed decision request. `questions` is the Decisions API object:
   // { name: { type: 'noul'|'choice'|'score', instructions, criteria } }.
   async function snap({ state, questions, signal }) {
@@ -233,6 +273,7 @@
     setApiKey,
     verifyKey,
     chatStream,
+    complete,
     snap,
   };
 })();

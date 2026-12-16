@@ -49,6 +49,7 @@
       "js": [
         "common/prefs.js",
         "common/ads.js",
+        "common/actions.js",
         "content/content.js"
       ],
       "run_at": "document_idle",

@@ -1,0 +1,130 @@
+#!/usr/bin/env node
+// Dependency-free smoke tests for the shared, DOM-free modules.
+//   node scripts/smoke.mjs
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const load = (relative) => {
+  const code = fs.readFileSync(path.join(root, relative), 'utf8');
+  eval(code);
+};
+
+globalThis.window = globalThis;
+
+// A storage stub good enough for prefs.js.
+globalThis.chrome = {
+  runtime: { lastError: null },
+  storage: {
+    local: {
+      get(_keys, done) { done({}); },
+      set(_value, done) { done(); },
+      remove(_keys, done) { done(); },
+    },
+  },
+};
+
+load('extension/common/actions.js');
+load('extension/common/prefs.js');
+
+const A = globalThis.SideSavantActions;
+const P = globalThis.SideSavantPrefs;
+
+let passed = 0;
+function test(name, fn) {
+  try {
+    fn();
+    passed += 1;
+    console.log('  ok  ' + name);
+  } catch (error) {
+    console.error('  FAIL ' + name);
+    throw error;
+  }
+}
+
+const plan = (action) => JSON.stringify({ plan: ['do the thing'], action });
+
+test('parses a fenced plan surrounded by prose', () => {
+  const result = A.parsePlan('Sure. Here is the plan:\n```json\n' + plan({
+    kind: 'click', intent: 'open search', target: 'the search box', value: '', url: '', question: '', fields: [], reason: '',
+  }) + '\n```\nAnything else?');
+  assert.equal(result.ok, true);
+  assert.equal(result.action.kind, 'click');
+});
+
+test('rejects malformed JSON', () => {
+  assert.equal(A.parsePlan('{"plan":[').ok, false);
+});
+
+test('rejects an unknown action kind', () => {
+  assert.equal(A.parsePlan(plan({ kind: 'teleport', intent: 'x', target: 'x', value: '', url: '', question: '', fields: [], reason: '' })).ok, false);
+});
+
+test('rejects non-http navigation', () => {
+  assert.equal(A.parsePlan(plan({ kind: 'navigate', intent: 'x', target: '', value: '', url: 'javascript:alert(1)', question: '', fields: [], reason: '' })).ok, false);
+});
+
+test('rejects type without a value and ask without fields', () => {
+  assert.equal(A.parsePlan(plan({ kind: 'type', intent: 'x', target: 'email', value: '', url: '', question: '', fields: [], reason: '' })).ok, false);
+  assert.equal(A.parsePlan(plan({ kind: 'ask', intent: 'x', target: '', value: '', url: '', question: 'who?', fields: [], reason: '' })).ok, false);
+});
+
+test('normalizes and caps ask fields', () => {
+  const fields = Array.from({ length: 9 }, (_, i) => ({ key: 'k' + i, label: 'Field ' + i, type: 'text', sensitive: i === 1 }));
+  const result = A.parsePlan(plan({ kind: 'ask', intent: 'need details', target: '', value: '', url: '', question: 'tell me', fields, reason: '' }));
+  assert.equal(result.ok, true);
+  assert.equal(result.action.fields.length, A.MAX_PLAN_FIELDS);
+});
+
+test('flags risky language and leaves ordinary actions alone', () => {
+  assert.equal(A.isRiskyText('Place order'), true);
+  assert.equal(A.isRiskyText('Delete account'), true);
+  assert.equal(A.isRiskyText('Add to cart'), false);
+  assert.equal(A.isRiskyText('Search the site'), false);
+});
+
+test('maps common field labels', () => {
+  assert.equal(A.guessFieldKey({ label: 'Email address', type: 'email' }), 'email');
+  assert.equal(A.guessFieldKey({ label: 'Password', type: 'password' }), 'password');
+  assert.equal(A.guessFieldKey({ label: 'ZIP code' }), 'postalCode');
+  assert.equal(A.guessFieldKey({ label: 'Card number' }), 'cardNumber');
+});
+
+test('formats an element line without leaking values', () => {
+  const line = A.elementLine({ id: 'e3', tag: 'input', type: 'email', label: 'Email', area: 1234, inViewport: true });
+  assert.match(line, /^\[e3\] <input>/);
+  assert.match(line, /label="Email"/);
+  assert.doesNotMatch(line, /value=/);
+});
+
+test('classifies sensitive fields locally, regardless of the model flag', () => {
+  assert.equal(A.sensitiveField({ label: 'Password', type: 'text' }), true);
+  assert.equal(A.sensitiveField({ label: 'Email', type: 'email' }), false);
+  assert.equal(A.sensitiveField({ label: 'Card number' }), true);
+  assert.equal(A.sensitiveField({ label: 'One-time code', name: 'otp' }), true);
+});
+
+test('skips a balanced non-plan object before the real plan', () => {
+  const result = A.parsePlan('Here is {} noise and then ' + plan({
+    kind: 'scroll', intent: 'look further', target: '', value: '', url: '', question: '', fields: [], reason: '',
+  }));
+  assert.equal(result.ok, true);
+  assert.equal(result.action.kind, 'scroll');
+});
+
+test('strips control and bidi characters', () => {
+  assert.equal(A.clean(' a\u202eb\u200b c '), 'a b c');
+});
+
+test('normalizes domains and matches subdomains', () => {
+  assert.equal(P.normalizeDomain('https://www.Example.com/terms?x=1'), 'example.com');
+  assert.equal(P.normalizeDomain('example.com:8080'), 'example.com');
+  assert.deepEqual(P.normalizeList(['https://a.example.com/x', 'example.com', 'bad', 'localhost', 'a..b']), ['a.example.com', 'example.com', 'localhost']);
+  assert.equal(P.isExcluded('news.example.com', ['example.com']), true);
+  assert.equal(P.isExcluded('example.com.evil.com', ['example.com']), false);
+});
+
+console.log('\n' + passed + ' smoke tests passed.');

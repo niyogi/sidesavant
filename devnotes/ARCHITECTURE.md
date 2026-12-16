@@ -260,6 +260,8 @@ extension/
   onboarding/onboarding.css    Onboarding styling
   onboarding/onboarding.js     Key entry, verification, save via SubQ helpers
   common/theme.css             @font-face for bundled Timeless faces + design tokens
+  common/actions.js            shared plan parsing/validation, risk + field helpers
+  panel/agent.js               browser-use loop, planner, Snap selector, task/resume UI
   fonts/TimelessSerifVF.woff2   Bundled fonts (Serif, Serif Italic, Sans)
   fonts/TimelessSerifItalicVF.woff2
   fonts/TimelessSansVF.woff2

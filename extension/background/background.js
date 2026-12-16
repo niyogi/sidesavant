@@ -144,6 +144,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return;
   }
 
+  if (message.type === 'sidesavant:open-task-tab') {
+    const url = String((message.payload && message.payload.url) || '');
+    if (!/^https?:\/\//i.test(url)) {
+      sendResponse({ tabId: null });
+      return;
+    }
+    chrome.tabs.create({ url, active: true })
+      .then((tab) => sendResponse({ tabId: tab && tab.id != null ? tab.id : null }))
+      .catch(() => sendResponse({ tabId: null }));
+    return true;
+  }
+
   if (message.type === 'sidesavant:history-upsert') {
     upsertHistory(message.payload || {})
       .then((result) => sendResponse(result))
@@ -179,6 +191,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     chrome.storage.local.remove([
       'sidesavant:attachments:' + tabId,
       'sidesavant:mount:' + tabId,
+      'sidesavant:task:' + tabId,
     ]).catch(() => {});
   } catch (_) {
     /* storage went away */
