@@ -15,6 +15,12 @@
         <span class="brand-name">Side<em>Savant</em></span>
       </div>
       <div class="topbar-actions">
+        <button class="icon-btn" id="new-chat-top" type="button" title="New chat" aria-label="New chat">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.2 8.6v3.6a1.4 1.4 0 0 1-1.4 1.4H3.8a1.4 1.4 0 0 1-1.4-1.4V4.2a1.4 1.4 0 0 1 1.4-1.4h3.6"/>
+            <path d="M11.8 2.4v4.2M9.7 4.5h4.2"/>
+          </svg>
+        </button>
         <button class="icon-btn" id="history-btn" type="button" title="History" aria-label="Chat history" aria-haspopup="dialog" aria-controls="history-sheet" aria-expanded="false">
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M2.6 8a5.4 5.4 0 105.4-5.4c-1.7 0-3.2.8-4.2 2"/>
@@ -178,6 +184,13 @@
         </button>
         <button class="stack-mini" id="stack-clear" type="button" title="Clear the stack">Clear</button>
       </div>
+      <div class="stack-callout" id="stack-callout" hidden>
+        <p class="stack-callout-copy">Gather tabs here: open Stack, pick the tabs you want, then ask one question across all of them.</p>
+        <div class="stack-callout-actions">
+          <button class="ghost-btn" id="stack-callout-open" type="button">Open Stack</button>
+          <button class="ghost-btn" id="stack-callout-dismiss" type="button">Got it</button>
+        </div>
+      </div>
       <div class="stack-list" id="stack-list" role="group" aria-label="Stacked sources"></div>
       <p class="stack-empty" id="stack-empty">No sources yet. Add open tabs, harvest this site, or drop in a file.</p>
     </section>
@@ -324,11 +337,31 @@
       <div class="stack-filter-row">
         <input class="text-input stack-filter" id="stack-filter" type="search" placeholder="Filter open tabs…" autocomplete="off" spellcheck="false" aria-label="Filter open tabs">
         <button class="ghost-btn" id="stack-select-all" type="button" aria-pressed="false">Select all</button>
+        <button class="icon-btn" id="stack-refresh" type="button" aria-label="Refresh tab list" title="Refresh tab list">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7"/><path d="M13.4 2.2v3.1h-3.1"/></svg>
+        </button>
       </div>
       <div class="stack-tabs" id="stack-tabs" role="group" aria-label="Open tabs"></div>
       <p class="stack-note" id="stack-note" role="status"></p>
       <div class="stack-sheet-foot">
         <button class="primary-btn" id="stack-add" type="button">Add to stack</button>
+      </div>
+      <div class="stack-progress" id="stack-progress" hidden aria-live="polite">
+        <div class="stack-progress-card">
+          <p class="stack-progress-title" id="stack-progress-title">Reading sources…</p>
+          <div class="stack-progress-bar"><span id="stack-progress-fill"></span></div>
+          <ul class="stack-progress-list" id="stack-progress-list"></ul>
+          <p class="stack-progress-foot" id="stack-progress-foot">Text is extracted in each tab, trimmed to the budget, and stored on this device. Nothing is sent until you ask.</p>
+        </div>
+      </div>
+      <div class="confirm" id="reload-confirm" hidden role="alertdialog" aria-labelledby="reload-title">
+        <p class="confirm-title" id="reload-title">Reload tabs?</p>
+        <p class="confirm-copy">Reloading closes and reopens a tab. Anything unsaved in it is lost. Pick the tabs you want to reload.</p>
+        <div class="confirm-list" id="reload-list"></div>
+        <div class="confirm-actions">
+          <button class="ghost-btn" id="reload-cancel" type="button">Cancel</button>
+          <button class="primary-btn" id="reload-go" type="button">Reload tabs</button>
+        </div>
       </div>
     </div>
   </section>
@@ -342,7 +375,11 @@
       </button>
     </header>
     <div class="sheet-body harvest-body">
-      <p class="harvest-copy">Reads pages from this site one at a time and adds them to the stack. Same origin only; it stops at a login or a dead end.</p>
+      <p class="harvest-copy">Reads pages from this site one at a time and adds them to the stack. <strong>Links on this page</strong> visits what the page's main content links to; <strong>Follow pagination</strong> walks next/older pages. Same origin only; it stops at a login or a dead end.</p>
+      <div class="harvest-mode" id="harvest-mode" role="radiogroup" aria-label="What to harvest">
+        <button class="ghost-btn" type="button" role="radio" aria-checked="true" data-mode="items">Links on this page</button>
+        <button class="ghost-btn" type="button" role="radio" aria-checked="false" data-mode="pages">Follow pagination</button>
+      </div>
       <div class="harvest-progress" id="harvest-progress" role="status" aria-live="polite"></div>
       <div class="harvest-actions">
         <button class="primary-btn" id="harvest-start" type="button">Start harvesting</button>

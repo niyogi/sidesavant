@@ -97,14 +97,26 @@
     });
   }
 
+  // Chrome reports a failed storage write through chrome.runtime.lastError
+  // instead of rejecting, and only inside the callback. Read it defensively:
+  // outside an extension (tests) there is no runtime object at all.
+  function storageError() {
+    try {
+      return chrome.runtime.lastError || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Resolves true only when the write actually landed. A quota or closed
+  // context failure resolves false instead of pretending to have saved.
   function storageSet(key, value) {
     return new Promise((resolve) => {
       const area = sessionArea();
       if (!area) return resolve(false);
       try {
         area.set({ [key]: value }, () => {
-          try { void chrome.runtime.lastError; } catch (_) {}
-          resolve(true);
+          resolve(!storageError());
         });
       } catch (_) {
         resolve(false);
@@ -112,14 +124,14 @@
     });
   }
 
+  // Same contract as storageSet: true only when the key was removed.
   function storageRemove(key) {
     return new Promise((resolve) => {
       const area = sessionArea();
       if (!area) return resolve(false);
       try {
         area.remove(key, () => {
-          try { void chrome.runtime.lastError; } catch (_) {}
-          resolve(true);
+          resolve(!storageError());
         });
       } catch (_) {
         resolve(false);
@@ -363,6 +375,9 @@
   // Persists the manifest under 'sidesavant:stack:<tabId>'. The store owns
   // updatedAt and totalChars (recomputed from sources); epoch defaults to the
   // current session epoch so a manifest always belongs to one epoch.
+  // Resolves the honest storage result: true only when the manifest was
+  // written. Callers must not treat a false write as a saved stack (the
+  // in-memory stack is still usable, it just will not survive a remount).
   function writeManifest(tabId, manifest) {
     if (tabId == null || tabId === '' || !manifest || typeof manifest !== 'object') {
       return Promise.resolve(false);

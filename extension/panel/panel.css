@@ -2226,3 +2226,243 @@ kbd {
     scroll-behavior: auto !important;
   }
 }
+
+/* ── Stack: first-run callout, row status, reload confirmation ───────────── */
+
+.stack-callout {
+  margin: 0 0 8px;
+  padding: 9px 10px 8px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--blue);
+  border-radius: 0 6px 6px 0;
+  background: var(--paper);
+}
+
+.stack-callout-copy {
+  margin: 0 0 7px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.stack-callout-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.stack-spin {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  vertical-align: -1px;
+  animation: stack-spin 900ms linear infinite;
+}
+
+.stack-tabs .stack-spin {
+  color: var(--faint);
+}
+
+.primary-btn .stack-spin {
+  margin-right: 6px;
+}
+
+@keyframes stack-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stack-spin { animation-duration: 2.4s; }
+}
+
+.confirm {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--cream);
+}
+
+.confirm-title {
+  margin: 0 0 4px;
+  font-family: var(--serif);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.confirm-copy {
+  margin: 0 0 8px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.confirm-list {
+  max-height: 160px;
+  overflow: auto;
+  margin-bottom: 8px;
+}
+
+.confirm-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+  font-size: 11px;
+}
+
+.confirm-row .confirm-domain {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  color: var(--faint);
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.stack-retry {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  color: var(--faint);
+}
+
+.stack-retry:hover {
+  color: var(--ink);
+}
+
+.stack-tab-name {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.stack-tab-name:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ── Stack: reading progress card ────────────────────────────────────────── */
+
+.stack-sheet-body {
+  position: relative;
+}
+
+.stack-progress {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: color-mix(in srgb, var(--paper) 84%, transparent);
+}
+
+.stack-progress-card {
+  width: 100%;
+  max-height: 100%;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: 0 10px 30px rgba(20, 19, 17, 0.08);
+}
+
+.stack-progress-title {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.stack-progress-bar {
+  height: 3px;
+  margin: 8px 0 10px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.stack-progress-bar span {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--blue);
+  transition: width 180ms ease;
+}
+
+.stack-progress-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stack-progress-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.stack-progress-item.queued {
+  opacity: 0.55;
+}
+
+.stack-progress-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stack-progress-detail {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  color: var(--faint);
+}
+
+.stack-progress-item.error .stack-progress-detail {
+  color: var(--rust);
+}
+
+.stack-progress-foot {
+  margin: 10px 0 0;
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--faint);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stack-progress-bar span { transition: none; }
+}
+
+.harvest-mode {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 9px;
+}
+
+.harvest-mode [aria-checked="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}

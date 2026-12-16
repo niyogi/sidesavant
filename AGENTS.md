@@ -176,8 +176,11 @@ Taste rules for this project:
 
 - No remote code, no inline scripts, no `eval`. All scripts are local files.
 - Manifest CSP is the default `script-src 'self'; object-src 'self'`.
-- `permissions`: `storage`, `activeTab`, `scripting`; host permission is
-  `https://api.subq.ai/*` only. Do not add broad host permissions casually.
+- `permissions`: `storage`, `activeTab`, `scripting`. Host permissions are
+  `https://api.subq.ai/*`, `http://*/*` and `https://*/*`, declared up front:
+  the Stack reads the tabs the user already has open, and there are no
+  optional or runtime-requested permissions. The only network endpoint is
+  still `api.subq.ai`.
 - Content scripts run on `http`, `https`, and `file` (file needs the user's
   "Allow access to file URLs"). `chrome://` pages, the Web Store, and the PDF
   viewer cannot be injected.

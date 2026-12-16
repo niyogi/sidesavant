@@ -1212,20 +1212,24 @@
   const CATALOG_STOP_KEY = 'sidesavant:catalog-stop:';
   const CATALOG_MAX_QUEUE = 200;
   const CATALOG_MAX_LINKS = 400;
+  // A run record is keyed by tab id and lives in storage.local across browser
+  // restarts, so only a recently touched one is safe to resume.
+  const CATALOG_RESUME_MAX_MS = 5 * 60 * 1000;
   const LOGIN_PATH = /(^|\/)(log[-_]?in|log[-_]?on|sign[-_]?in|sign[-_]?on|authenticate|auth)(\/|$)/i;
 
   let catalogBusy = false;
   let catalogPending = null;
 
   function localSet(values) {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       try {
         chrome.storage.local.set(values, () => {
-          void chrome.runtime.lastError;
-          resolve();
+          const error = chrome.runtime.lastError;
+          if (error) reject(new Error(error.message || 'storage write failed'));
+          else resolve();
         });
-      } catch (_) {
-        resolve();
+      } catch (error) {
+        reject(error);
       }
     });
   }
@@ -1388,6 +1392,7 @@
     return {
       runId: run.runId,
       status: run.status,
+      mode: run.mode || 'pages',
       pagesDone: run.pagesDone || 0,
       queue: Array.isArray(run.queue) ? run.queue.length : 0,
       currentUrl: run.currentUrl || '',
@@ -1399,10 +1404,14 @@
 
   async function finishCatalog(run, reason) {
     if (!run) return;
-    run.status = reason === 'stopped' ? 'stopped' : reason === 'error' ? 'error' : 'done';
+    run.status = reason === 'stopped' ? 'stopped' : reason === 'error' || reason === 'storage' ? 'error' : 'done';
     run.reason = reason || '';
     run.nextUrl = '';
-    await writeCatalogRun(run);
+    try {
+      await writeCatalogRun(run);
+    } catch (_) {
+      // The run is over even when its last checkpoint cannot be saved.
+    }
     // Leave the stop flag for the next start (or maybeResumeCatalog) to clear.
     // An in-flight harvest may still be between its last status check and a
     // write; the flag is what keeps it from navigating again.
@@ -1455,7 +1464,12 @@
       reason: '',
     };
     await localRemove(CATALOG_STOP_KEY + tabId);
-    await writeCatalogRun(run);
+    try {
+      await writeCatalogRun(run);
+    } catch (_) {
+      post('catalog:done', { runId: run.runId, reason: 'storage' });
+      return;
+    }
     post('catalog:progress', catalogProgress(run));
     void catalogHarvest(run);
   }
@@ -1465,7 +1479,11 @@
     const runId = String((payload && payload.runId) || '');
     if (run && runId && run.runId !== runId) return;
     if (tabId == null) return;
-    await localSet({ [CATALOG_STOP_KEY + tabId]: { runId: run ? run.runId : runId, at: Date.now() } });
+    try {
+      await localSet({ [CATALOG_STOP_KEY + tabId]: { runId: run ? run.runId : runId, at: Date.now() } });
+    } catch (_) {
+      // The flag could not be written; finishing the run below still stops it.
+    }
     if (run && run.status === 'running') await finishCatalog(run, 'stopped');
   }
 
@@ -1483,7 +1501,7 @@
   // pagination links count, so a catalog run cannot wander into the site's
   // navigation. In items mode item links come from the main content, with
   // pagination still first in line.
-  function collectCatalogLinks(mode) {
+  function collectCatalogLinks(mode, first) {
     const links = [];
     try {
       const next = document.querySelector('link[rel~="next"], a[rel~="next"]');
@@ -1494,7 +1512,7 @@
         const aria = (anchor.getAttribute('aria-label') || '').trim();
         if (NEXT_LABEL.test(label) || NEXT_LABEL.test(aria)) links.push(anchor.getAttribute('href'));
       }
-      if (mode === 'items') {
+      if (mode === 'items' && first) {
         const root = document.querySelector('main, [role="main"], article') || document.body;
         for (const anchor of root.querySelectorAll('a[href]')) {
           if (links.length >= CATALOG_MAX_LINKS) break;
@@ -1573,6 +1591,7 @@
       const url = current;
       const title = (document.title || location.hostname || '').trim();
       const hash = textHash(extracted.text);
+      const firstPage = (latest.pagesDone || 0) === 0;
 
       latest.pagesDone = (latest.pagesDone || 0) + 1;
       latest.currentUrl = url;
@@ -1587,8 +1606,8 @@
         post('catalog:page', { runId: latest.runId, page });
       }
 
-      const links = collectCatalogLinks(latest.mode);
-      const options = { origin: latest.origin, base: latest.startUrl, max: CATALOG_MAX_QUEUE };
+      const links = collectCatalogLinks(latest.mode, firstPage);
+      const options = { origin: latest.origin, base: current, max: CATALOG_MAX_QUEUE };
       latest.queue = lib
         ? lib.mergeQueue(latest.queue, links, latest.seen, options)
         : (Array.isArray(latest.queue) ? latest.queue : []);
@@ -1609,7 +1628,14 @@
       }
 
       latest.nextUrl = next;
-      await writeCatalogRun(latest);
+      try {
+        await writeCatalogRun(latest);
+      } catch (_) {
+        // The checkpoint is what the next page load resumes from; without it
+        // a navigation would replay or skip pages, so stop the run here.
+        await finishCatalog(latest, 'storage');
+        return;
+      }
       post('catalog:progress', catalogProgress(latest));
 
       // One breath between requests, then check the run again before leaving.
@@ -1650,6 +1676,23 @@
       const run = await readCatalogRun();
       if (!run) return;
       if (run.status !== 'running') {
+        if (tabId != null) await localRemove(CATALOG_STOP_KEY + tabId);
+        return;
+      }
+      // A record from an earlier browser session can still say 'running', and
+      // its tab id may now belong to a different page. Only a recently touched
+      // run is trusted to continue; an older one is marked stale, never used
+      // to navigate.
+      const updatedAt = Number(run.updatedAt) || Number(run.startedAt) || 0;
+      if (!updatedAt || Date.now() - updatedAt > CATALOG_RESUME_MAX_MS) {
+        run.status = 'error';
+        run.reason = 'stale';
+        run.nextUrl = '';
+        try {
+          await writeCatalogRun(run);
+        } catch (_) {
+          if (tabId != null) await localRemove(CATALOG_KEY + tabId);
+        }
         if (tabId != null) await localRemove(CATALOG_STOP_KEY + tabId);
         return;
       }
@@ -1752,15 +1795,14 @@
       // panel.html is web-accessible, so the token in its URL alone proves
       // nothing: a page can frame it with a token of its own. The panel boots
       // only when the URL token matches this record, which lives in extension
-      // storage the page cannot read. Write it before the iframe loads.
-      try {
-        chrome.storage.local.set({ ['sidesavant:mount:' + mountId]: { token, at: Date.now() } }, () => {
-          void chrome.runtime.lastError;
-          frame.src = url;
+      // storage the page cannot read. Write it before the iframe loads; if it
+      // cannot be written the panel could not authorize itself, so do not load
+      // it at all rather than open a blank, unauthorized frame.
+      localSet({ ['sidesavant:mount:' + mountId]: { token, at: Date.now() } })
+        .then(() => { frame.src = url; })
+        .catch(() => {
+          console.warn('[SideSavant] mount record could not be written; panel not loaded');
         });
-      } catch (_) {
-        frame.src = url;
-      }
     };
 
     if (tabId != null) start();

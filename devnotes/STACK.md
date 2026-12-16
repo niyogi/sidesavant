@@ -30,7 +30,7 @@ with a lower default budget because latency, not price, is the real cost.
 | `panel/pdf.js` | files | pdf.js text extraction |
 | `panel/vendor/pdfjs/` | files | bundled pdf.js build + worker |
 | `background/background.js` | plumbing | tabs fan-out, stack cleanup on tab close |
-| `manifest.json` | plumbing | `optional_host_permissions` |
+| `manifest.json` | plumbing | host permissions and content-script list |
 | `content/content.js` | host | extraction, stack messages, catalog loop |
 | `panel/panel.html` / `panel.css` | interface | DOM ids below, styles |
 | `panel/panel.js` | interface | wiring, meter, tray, picker, assembly |
@@ -104,11 +104,11 @@ and the panel may offer a permission grant (below).
 
 ## Permissions
 
-`host_permissions` stays `https://api.subq.ai/*`. The manifest adds
-`optional_host_permissions: ["http://*/*", "https://*/*"]`, requested only from
-a click when `tab-read` returns `no-access`. Default install warning level does
-not change. `chrome://`, the Web Store, the PDF viewer and `file://` without
-file access stay unreadable and are shown as unavailable rows.
+`host_permissions` is `https://api.subq.ai/*`, `http://*/*` and `https://*/*`.
+Reading the tabs a user already has open is the feature, so the access is
+declared at install instead of requested later; the picker has no permission
+prompt. `chrome://`, the Web Store, the PDF viewer and `file://` without file
+access stay unreadable and are shown as unavailable rows.
 
 ## Extraction contract (`content/content.js`)
 
@@ -221,6 +221,85 @@ the extension was (re)loaded, discarded tabs, or pages that can never be
 scripted (`chrome://`, the Web Store, the PDF viewer, `file://` without file
 access). The picker now offers "Reload tabs" (`chrome.tabs.reload`, no host
 permission needed), waits for each tab to answer again, and falls back to
-"Allow access" (optional host permission, then in-place injection through
-`sidesavant:tab-inject`) when a reload is not enough. Verified by discarding a
+"Load into tabs" (in-place injection through `sidesavant:tab-inject`)
+when a reload is not enough. Verified by discarding a
 tab with `chrome.tabs.discard` and recovering it through the button.
+
+Picker polish, verified in Chrome:
+
+- Every tab row carries its own status: a spinner while it is checked, read or
+  reloaded, then the domain, or an honest label ("not loaded", "no access",
+  "unavailable"). A tab's name, once learned, is cached per tab id so a
+  re-probe never demotes it back to "Tab N".
+- "Reload tabs…" opens a confirmation (`#reload-confirm`) that explains the
+  cost and lists every unreadable tab with a checkbox, so a tab holding
+  unsaved work can be left alone. The reload waits for each tab's content
+  script to answer again, updating rows as they come back.
+- The first time the panel opens on a profile with an empty stack, a callout
+  above the composer explains that Stack gathers tabs; it is dismissed by
+  "Got it" or by opening the picker, and remembered in
+  `sidesavant:stackCalloutSeen`.
+
+Picker responsiveness, verified in Chrome:
+
+- The tab list is cached for five minutes (`STACK_TABS_TTL`) with each tab's
+  probe result, so reopening the picker re-renders instead of touching every
+  tab. The refresh icon (`#stack-refresh`) forces a full re-probe.
+- `chrome.tabs.onRemoved` drops a tab from the cache and `onCreated` marks the
+  list stale.
+- Host access also un-redacts `url`/`title` in `chrome.tabs.query`, so the
+  background now passes those through and real names appear even for tabs the
+  content script cannot reach.
+- "Add N sources" carries a spinner and live `Adding 2/4…` progress while it
+  reads, instead of only greying out.
+- "Load into tabs" injects four tabs at a time and reports per-tab results
+  (`N of M loaded`), with "Reload tabs…" as the alternative that restarts the
+  pages instead.
+
+### Lazy picker
+
+The picker paints before it probes. `tabs.query` gives every tab's name in one
+call, so the full list renders immediately (rows marked "checking…") and the
+probe results are folded in row by row in the background, four at a time. Each
+result repaints only its own row (`updateTabRow`), never the whole list, which
+matters at a hundred tabs. Tabs that answer with `no-receiver` and have an
+injectable URL are loaded automatically; the buttons remain only for retries.
+Measured in Chrome with 26 tabs: first paint at 10 ms with 22 rows busy, all
+settled by 75 ms.
+
+### Row actions
+
+A tab row's name is a button that switches to that tab (`chrome.tabs.update`
+plus a focused window) without touching the checkbox, and a failed row shows a
+retry icon that forgets the cached attempt and tries again. The status label
+carries a tooltip explaining the failure: `no-access` means the page can never
+be scripted (chrome://, the Web Store, the PDF viewer, other extensions, or
+file:// without file access), `no-receiver` means the content script is absent
+and could not be loaded, `no-reply` means the tab did not answer in time.
+
+### Reading progress
+
+Adding sources shows a centered card over the picker instead of a bare
+"Adding…": one row per selected tab (queued, then reading with a spinner,
+then its word count and whether the text was trimmed), a progress bar, and the
+pipeline note (extract in the tab, trim to budget, store locally, nothing sent
+until asked). The card stays up half a second after the last source settles so
+100% is actually visible, and it closes with the sheet.
+
+### Harvest modes
+
+The harvest sheet starts in "Links on this page" (items): it reads the main
+content links plus pagination from the page where the run starts and visits
+each once. Discovery happens only on that first page, so a run cannot wander
+off a listing into the rest of the site. "Follow pagination" walks rel=next and
+next-looking anchors across pages. Both keep one run record in storage.local,
+survive the panel remount on every navigation, and stop at a login, an origin
+change, the page/byte/time caps, or a dead end. Verified in Chrome on a
+six-item listing (the listing plus six items in the stack) and on a four-page
+paginated catalog.
+
+Clearing the Stack also forgets the tab's finished harvest record, and only a
+running harvest is reconciled back into the stack. Before this, the record of a
+completed run was replayed on the next panel boot and resurrected sources the
+user had cleared (reproduced in Chrome: harvest, clear, navigate, all sources
+back; after the fix, none return while a live run still reconciles).

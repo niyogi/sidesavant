@@ -28,6 +28,9 @@
   // The Stack fans out to many tabs, so the shared 20s ceiling replaces the
   // panel's old 8s assumption. The fallback keeps this file usable alone.
   const CONTEXT_WAIT_MS = (window.SideSavantContext && window.SideSavantContext.CONTEXT_WAIT_MS) || 8000;
+  // How long a probe result stays good. Opening the picker again inside this
+  // window re-renders from cache instead of touching every tab.
+  const STACK_TABS_TTL = 5 * 60 * 1000;
   const HISTORY_KEY = 'sidesavant:history';
   const BUDGET_KEY = 'sidesavant:contextBudget';
 
@@ -76,6 +79,7 @@
     historyList: $('history-list'),
     historyEmpty: $('history-empty'),
     newChat: $('new-chat'),
+    newChatTop: $('new-chat-top'),
     apiKey: $('api-key'),
     revealKey: $('reveal-key'),
     saveKey: $('save-key'),
@@ -97,6 +101,9 @@
     stackClear: $('stack-clear'),
     stackList: $('stack-list'),
     stackEmpty: $('stack-empty'),
+    stackCallout: $('stack-callout'),
+    stackCalloutOpen: $('stack-callout-open'),
+    stackCalloutDismiss: $('stack-callout-dismiss'),
     // Tab picker sheet
     stackSheet: $('stack-sheet'),
     stackBackdrop: $('stack-backdrop'),
@@ -104,8 +111,17 @@
     stackFilter: $('stack-filter'),
     stackTabs: $('stack-tabs'),
     stackSelectAll: $('stack-select-all'),
+    stackRefresh: $('stack-refresh'),
     stackAdd: $('stack-add'),
     stackNote: $('stack-note'),
+    stackProgress: $('stack-progress'),
+    stackProgressTitle: $('stack-progress-title'),
+    stackProgressFill: $('stack-progress-fill'),
+    stackProgressList: $('stack-progress-list'),
+    reloadConfirm: $('reload-confirm'),
+    reloadList: $('reload-list'),
+    reloadCancel: $('reload-cancel'),
+    reloadGo: $('reload-go'),
     // Context meter
     contextMeter: $('context-meter'),
     contextBar: $('context-bar'),
@@ -118,6 +134,7 @@
     harvestSheet: $('harvest-sheet'),
     harvestBackdrop: $('harvest-backdrop'),
     harvestStart: $('harvest-start'),
+    harvestMode: $('harvest-mode'),
     harvestStop: $('harvest-stop'),
     harvestProgress: $('harvest-progress'),
     harvestClose: $('harvest-close'),
@@ -153,10 +170,20 @@
     stack: { id: '', epoch: '', createdAt: 0, sources: [] },
     stackOpen: false,
     stackTabs: [],
+    stackRows: {},
     stackReading: false,
+    stackQueue: 0,
+    stackDone: 0,
     stackFailed: [],
     stackReloaded: false,
+    stackTabCache: {},
+    stackTabsAt: 0,
+    stackInjecting: false,
+    readProgress: [],
+    reloadOpen: false,
+    reloadTargets: [],
     harvest: null,
+    harvestMode: 'items',
     harvestOpen: false,
     contextOpen: false,
     contextFrozen: null,
@@ -1149,7 +1176,9 @@
       if (m.error) continue;
       let content = m.apiContent != null ? m.apiContent : m.text;
       if (m.stackRef) content = await stackMessageContent();
-      if (m.stackRef && !content) continue;
+      // A hidden turn restored from session has no text (it is rebuilt at
+      // send time); never send it as an empty message. Same rule as Stack.
+      if (m.hidden && !content) continue;
       history.push({ role: m.role, content });
     }
     return [{ role: 'system', content: SYSTEM_PROMPT }, ...history];
@@ -1374,7 +1403,7 @@
   }
 
   async function send(rawText, options = {}) {
-    if (state.busy || state.sending) return;
+    if (state.busy || state.sending || state.detecting) return;
     if (window.SideSavantAgent && window.SideSavantAgent.isBusy()) {
       toast('Finish or stop the page task first.');
       return;
@@ -1385,11 +1414,13 @@
     if (!text && !files.length) return;
     if (options.allowAgent && text && !state.detecting) {
       state.detecting = true;
+      updateSendState();
       let acts = false;
       try {
         acts = await looksLikeAction(text);
       } finally {
         state.detecting = false;
+        updateSendState();
       }
       if (acts) {
         const started = await window.SideSavantAgent.start(text);
@@ -1523,6 +1554,19 @@
     return state.messages.filter((m) => keep.has(m));
   }
 
+  // Hidden turns are context, not conversation: page text can be a megabyte and
+  // the Stack's text lives in IndexedDB. Persist only what identifies them; the
+  // text is rebuilt at send time.
+  function messagesForStorage(messages) {
+    return messages.map((message) => {
+      if (!message.hidden) return message;
+      const slim = { role: message.role, hidden: true };
+      if (message.contextKey) slim.contextKey = message.contextKey;
+      if (message.stackRef) slim.stackRef = message.stackRef;
+      return slim;
+    });
+  }
+
   let storageWarned = false;
 
   function warnStorage() {
@@ -1544,7 +1588,7 @@
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const ok = await storageSet('session', SESSION_CHAT, {
         id: state.conversationId,
-        messages: keep,
+        messages: messagesForStorage(keep),
         updatedAt: Date.now(),
       });
       if (ok) {
@@ -1565,9 +1609,11 @@
     if (saved && Array.isArray(saved.messages) && saved.messages.length) {
       state.conversationId = saved.id || '';
       state.messages = saved.messages;
+      // Hidden turns are persisted without their text, so the next send must
+      // fetch fresh page context instead of trusting a restored key.
+      state.lastContextKey = '';
       for (const message of state.messages) {
-        if (message.hidden) state.lastContextKey = message.contextKey || state.lastContextKey;
-        else renderStoredMessage(message);
+        if (!message.hidden) renderStoredMessage(message);
       }
       maybeShowEmpty();
       if (state.messages.some((m) => !m.hidden)) requestAnimationFrame(scrollToBottom);
@@ -1766,7 +1812,7 @@
 
   function updateSendState() {
     const hasContent = els.input.value.trim().length > 0 || state.attachments.length > 0;
-    els.sendBtn.disabled = !hasContent || state.busy;
+    els.sendBtn.disabled = !hasContent || state.busy || state.detecting;
     els.sendBtn.hidden = state.busy;
     els.stopBtn.hidden = !state.busy;
     updateContextMeter();
@@ -1981,6 +2027,16 @@
       if (store) await store.pruneStack(TAB_ID);
       state.stack = { id: '', epoch: '', createdAt: 0, sources: [] };
       renderStack();
+      // Forget a finished harvest record for this tab too: it would otherwise
+      // be reconciled back into the stack when the panel next boots.
+      try {
+        const key = 'sidesavant:catalog:' + TAB_ID;
+        const got = await new Promise((resolve) => chrome.storage.local.get(key, resolve));
+        const run = got && got[key];
+        if (run && run.status !== 'running') await chrome.storage.local.remove(key);
+      } catch (_) {
+        /* no run record */
+      }
     });
   }
 
@@ -2088,11 +2144,20 @@
   }
 
   function updateStackAdd() {
+    if (!els.stackAdd) return;
     const count = selectedTabs().length;
+    els.stackAdd.textContent = '';
+    if (state.stackReading) {
+      els.stackAdd.append(spinner());
+      const progress = state.stackQueue ? ' ' + state.stackDone + '/' + state.stackQueue : '';
+      els.stackAdd.append('Adding' + progress + '…');
+      els.stackAdd.disabled = true;
+      return;
+    }
     els.stackAdd.textContent = count
       ? 'Add ' + count + ' source' + (count === 1 ? '' : 's')
       : 'Add to stack';
-    els.stackAdd.disabled = count === 0 || state.stackReading;
+    els.stackAdd.disabled = count === 0;
   }
 
   function updateSelectAll() {
@@ -2103,38 +2168,128 @@
     els.stackSelectAll.disabled = visible.length === 0;
   }
 
+  function spinner() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('class', 'stack-spin');
+    svg.setAttribute('aria-hidden', 'true');
+    const circle = document.createElementNS(ns, 'circle');
+    circle.setAttribute('cx', '8');
+    circle.setAttribute('cy', '8');
+    circle.setAttribute('r', '6');
+    circle.setAttribute('fill', 'none');
+    circle.setAttribute('stroke', 'currentColor');
+    circle.setAttribute('stroke-width', '1.4');
+    circle.setAttribute('stroke-linecap', 'round');
+    circle.setAttribute('stroke-dasharray', '9 28');
+    svg.appendChild(circle);
+    return svg;
+  }
+
+  function stackBusy(tab) {
+    return tab.status === 'checking' || tab.status === 'reading' || tab.status === 'reloading' || tab.status === 'loading';
+  }
+
+  function stackStatusLabel(tab) {
+    if (tab.status === 'checking') return 'checking…';
+    if (tab.status === 'reading') return 'reading…';
+    if (tab.status === 'reloading') return 'reloading…';
+    if (tab.status === 'loading') return 'loading…';
+    if (tab.available === true) return tab.domain || 'ready';
+    if (tab.error === 'no-receiver') return 'not loaded';
+    if (tab.error === 'no-access') return 'no access';
+    return 'unavailable';
+  }
+
+  const TAB_ERROR_HINT = {
+    'no-access': 'This page cannot be read by extensions: chrome:// pages, the Web Store, the PDF viewer, other extensions, or file:// without file access.',
+    'no-receiver': 'SideSavant is not running in this tab and could not be loaded. Retry, or use Reload tabs.',
+    'no-reply': 'The tab did not answer in time. It may still be loading or frozen.',
+  };
+
+  function buildTabRow(tab) {
+    const row = document.createElement('label');
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.addEventListener('change', () => {
+      tab.checked = box.checked;
+      updateStackAdd();
+      updateSelectAll();
+    });
+    const spin = spinner();
+    spin.hidden = true;
+    const text = document.createElement('button');
+    text.type = 'button';
+    text.className = 'stack-tab-name';
+    text.title = 'Switch to this tab';
+    text.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void jumpToTab(tab);
+    });
+    const meta = document.createElement('span');
+    meta.style.cssText = 'flex:none;font-family:var(--mono);font-size:8.5px;white-space:nowrap';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'icon-btn stack-retry';
+    retry.setAttribute('aria-label', 'Retry loading this tab');
+    retry.title = 'Retry';
+    retry.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7"/><path d="M13.4 2.2v3.1h-3.1"/></svg>';
+    retry.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void retryTab(tab);
+    });
+    row.append(box, spin, text, meta, retry);
+    return { row, box, spin, text, meta, retry };
+  }
+
+  function paintTabRow(tab) {
+    const refs = state.stackRows[tab.tabId];
+    if (!refs) return;
+    const bad = tab.available === false;
+    refs.box.checked = Boolean(tab.checked);
+    refs.box.disabled = tab.available !== true;
+    refs.spin.hidden = !stackBusy(tab);
+    refs.text.textContent = tab.title || ('Tab ' + (tab.index + 1));
+    refs.text.title = tab.url || '';
+    refs.meta.textContent = stackStatusLabel(tab);
+    refs.meta.style.color = bad ? 'var(--rust)' : 'var(--faint)';
+    refs.meta.title = bad ? (TAB_ERROR_HINT[tab.error] || '') : '';
+    refs.retry.hidden = !bad || stackBusy(tab);
+    if (bad) refs.row.setAttribute('aria-disabled', 'true');
+    else refs.row.removeAttribute('aria-disabled');
+  }
+
   function renderStackTabs() {
     if (!els.stackTabs) return;
     const filter = String((els.stackFilter && els.stackFilter.value) || '').trim().toLowerCase();
     els.stackTabs.textContent = '';
+    state.stackRows = {};
     for (const tab of state.stackTabs) {
-      const row = document.createElement('label');
+      const refs = buildTabRow(tab);
       const haystack = [tab.title, tab.url, tab.domain].join(' ').toLowerCase();
-      row.hidden = Boolean(filter) && !haystack.includes(filter);
-      const box = document.createElement('input');
-      box.type = 'checkbox';
-      box.checked = Boolean(tab.checked);
-      box.disabled = tab.available !== true;
-      box.addEventListener('change', () => {
-        tab.checked = box.checked;
-        updateStackAdd();
-        updateSelectAll();
-      });
-      const text = document.createElement('span');
-      text.textContent = tab.title || ('Tab ' + (tab.index + 1));
-      text.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-      const meta = document.createElement('span');
-      meta.textContent = tab.available === false ? 'unavailable' : (tab.domain || '');
-      meta.style.cssText = 'flex:none;font-family:var(--mono);font-size:8.5px;color:var(--faint)';
-      row.append(box, text, meta);
-      if (tab.available === false) row.setAttribute('aria-disabled', 'true');
-      els.stackTabs.appendChild(row);
+      refs.row.hidden = Boolean(filter) && !haystack.includes(filter);
+      state.stackRows[tab.tabId] = refs;
+      els.stackTabs.appendChild(refs.row);
+      paintTabRow(tab);
     }
     updateStackAdd();
     updateSelectAll();
   }
 
-  async function refreshTabList() {
+  // One probe result repaints one row, not the whole list: with a hundred tabs
+  // a full re-render per result is the difference between instant and janky.
+  function updateTabRow(tab) {
+    if (!state.stackRows || !state.stackRows[tab.tabId]) {
+      renderStackTabs();
+      return;
+    }
+    paintTabRow(tab);
+  }
+
+  async function refreshTabList(force) {
     state.stackTabs = [];
     renderStackTabs();
     els.stackNote.textContent = 'Looking for open tabs…';
@@ -2143,135 +2298,373 @@
     const own = ownTabId();
     state.stackTabs = list
       .filter((tab) => tab && tab.tabId != null && !(own != null && tab.tabId === own))
-      .map((tab) => ({
-        tabId: tab.tabId,
-        windowId: tab.windowId,
-        active: Boolean(tab.active),
-        index: Number(tab.index) || 0,
-        title: 'Tab ' + ((Number(tab.index) || 0) + 1),
-        url: '',
-        domain: '',
-        available: null,
-        checked: false,
-      }));
+      .map((tab) => {
+        const cached = state.stackTabCache[tab.tabId] || {};
+        const index = Number(tab.index) || 0;
+        const url = tab.url || cached.url || '';
+        return {
+          tabId: tab.tabId,
+          windowId: tab.windowId,
+          active: Boolean(tab.active),
+          index,
+          // A name once learned is never forgotten: re-probing must not make a
+          // known tab fall back to its placeholder.
+          title: tab.title || cached.title || (url === 'about:blank' ? 'New tab' : '') || ('Tab ' + (index + 1)),
+          url,
+          domain: cached.domain || domainOf(url),
+          status: 'checking',
+          available: null,
+          checked: false,
+          error: '',
+        };
+      });
     renderStackTabs();
     if (!state.stackTabs.length) {
       els.stackNote.textContent = 'No other open tabs to add.';
+      state.stackTabsAt = Date.now();
       return;
     }
-    els.stackNote.textContent = 'Checking which tabs can be read…';
-    await mapLimit(state.stackTabs, 4, async (tab) => {
-      const reply = await readTab(tab.tabId, 1);
-      if (reply && reply.ok && reply.meta) {
-        tab.available = true;
-        tab.error = '';
-        tab.title = reply.meta.title || tab.title;
-        tab.url = reply.meta.url || '';
-        tab.domain = reply.meta.domain || '';
+    // Reuse recent probe results; only unknown or expired tabs are touched.
+    const stale = [];
+    for (const tab of state.stackTabs) {
+      const cached = state.stackTabCache[tab.tabId];
+      if (!force && cached && cached.at && Date.now() - cached.at < STACK_TABS_TTL) {
+        tab.available = cached.available;
+        tab.error = cached.error || '';
+        tab.status = cached.available ? 'ready' : 'failed';
       } else {
-        tab.available = false;
-        tab.error = (reply && reply.error) || 'no-reply';
+        stale.push(tab);
       }
-      renderStackTabs();
-    });
+    }
+    renderStackTabs();
+    // The list is already usable: names come from tabs.query and the probe
+    // results fill in row by row. Nothing here blocks the picker.
+    if (stale.length) {
+      els.stackNote.textContent = 'Checking ' + stale.length + ' tab' + (stale.length === 1 ? '' : 's') + ' in the background…';
+      void probeInBackground(stale);
+    } else {
+      afterProbe();
+    }
+  }
+
+  async function probeInBackground(stale) {
+    await mapLimit(stale, 4, (tab) => probeTab(tab, 1));
+    state.stackTabsAt = Date.now();
+    afterProbe();
+  }
+
+  function afterProbe() {
+    if (state.stackInjecting) return;
+    // Reachable tabs are loaded without a click: a tab opened before the
+    // extension was reloaded simply has no content script yet.
+    const auto = state.stackTabs.filter((tab) => tab.available === false
+      && tab.error === 'no-receiver'
+      && injectableUrl(tab.url)
+      && !(state.stackTabCache[tab.tabId] || {}).injected);
+    if (auto.length) {
+      void injectTabs(auto);
+      return;
+    }
     const failed = state.stackTabs.filter((tab) => tab.available === false);
     if (failed.length) showGrantNote(failed);
     else els.stackNote.textContent = '';
   }
 
-  function stackNote(text, actionLabel, action) {
+  // Probe one tab and fold the result into the row, the cache and the render.
+  async function probeTab(tab, maxChars = 1) {
+    tab.status = 'reading';
+    updateTabRow(tab);
+    const reply = await readTab(tab.tabId, maxChars);
+    if (reply && reply.ok && reply.meta) {
+      tab.available = true;
+      tab.status = 'ready';
+      tab.error = '';
+      tab.title = reply.meta.title || tab.title;
+      tab.url = reply.meta.url || tab.url;
+      tab.domain = reply.meta.domain || tab.domain;
+      state.stackTabCache[tab.tabId] = { ...(state.stackTabCache[tab.tabId] || {}), title: tab.title, url: tab.url, domain: tab.domain, available: true, error: '', at: Date.now() };
+    } else {
+      tab.available = false;
+      tab.status = 'failed';
+      tab.error = (reply && reply.error) || 'no-reply';
+      state.stackTabCache[tab.tabId] = {
+        ...(state.stackTabCache[tab.tabId] || {}),
+        title: tab.title,
+        url: tab.url,
+        domain: tab.domain,
+        available: false,
+        error: tab.error,
+        at: Date.now(),
+      };
+    }
+    updateTabRow(tab);
+    return reply;
+  }
+
+  async function probeTabs(tabs) {
+    await mapLimit(tabs, 4, (tab) => probeTab(tab, 1));
+  }
+
+  function stackNote(text, actions) {
     els.stackNote.textContent = '';
     const span = document.createElement('span');
     span.textContent = text;
     els.stackNote.append(span);
-    if (!actionLabel || !action) return;
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'ghost-btn';
-    button.textContent = actionLabel;
-    button.style.cssText = 'height:24px;padding:0 8px;font-size:10px;margin-left:6px;';
-    button.addEventListener('click', () => { void action(); });
-    els.stackNote.append(button);
+    for (const [label, fn] of (actions || []).slice(0, 2)) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'ghost-btn';
+      button.textContent = label;
+      button.style.cssText = 'height:24px;padding:0 8px;font-size:10px;margin-left:6px;';
+      button.addEventListener('click', () => { void fn(); });
+      els.stackNote.append(button);
+    }
   }
 
   // Not every failure is a permission problem: a tab opened before the
   // extension loaded has no content script at all, and a chrome:// tab can
-  // never be read. Reloading the tab is the cheap recovery that needs no
-  // permission; loading the script in place is the fallback that keeps the
-  // page's state.
+  // never be read. Reloading is the recovery that needs no permission;
+  // loading the script in place keeps the page's state.
   function showGrantNote(failed) {
     const n = failed.length;
-    const text = n + (n === 1 ? ' tab is' : ' tabs are') + ' not readable yet.';
-    if (state.stackReloaded) {
-      stackNote(text, 'Allow access', () => grantAndRetry(failed));
+    stackNote(n + (n === 1 ? ' tab is' : ' tabs are') + ' not readable yet.', [
+      ['Load into tabs', () => grantAndRetry(failed)],
+      ['Reload tabs…', () => openReloadConfirm(failed)],
+    ]);
+  }
+
+  function updateReloadGo() {
+    if (!els.reloadGo) return;
+    const count = els.reloadList.querySelectorAll('input[type=checkbox]:checked').length;
+    els.reloadGo.textContent = count ? 'Reload ' + count + ' tab' + (count === 1 ? '' : 's') : 'Reload tabs';
+    els.reloadGo.disabled = count === 0;
+  }
+
+  // Reloading a tab throws away whatever is unsaved in it, so the user picks
+  // the tabs instead of all of them going at once.
+  function openReloadConfirm(failed) {
+    const list = Array.isArray(failed) ? failed : [];
+    if (!list.length || !els.reloadConfirm) return;
+    state.reloadTargets = list;
+    state.reloadOpen = true;
+    els.reloadList.textContent = '';
+    for (const tab of list) {
+      const row = document.createElement('label');
+      row.className = 'confirm-row';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = true;
+      box.value = String(tab.tabId);
+      box.addEventListener('change', updateReloadGo);
+      const name = document.createElement('span');
+      name.textContent = tab.title || ('Tab ' + (tab.index + 1));
+      const domain = document.createElement('span');
+      domain.className = 'confirm-domain';
+      domain.textContent = tab.domain || '';
+      row.append(box, name, domain);
+      els.reloadList.appendChild(row);
+    }
+    els.reloadConfirm.hidden = false;
+    const foot = els.stackAdd && els.stackAdd.closest('.stack-sheet-foot');
+    if (foot) foot.hidden = true;
+    updateReloadGo();
+  }
+
+  function closeReloadConfirm() {
+    state.reloadOpen = false;
+    state.reloadTargets = [];
+    if (els.reloadConfirm) els.reloadConfirm.hidden = true;
+    const foot = els.stackAdd && els.stackAdd.closest('.stack-sheet-foot');
+    if (foot) foot.hidden = false;
+  }
+
+  async function confirmReload() {
+    const ids = new Set(Array.from(els.reloadList.querySelectorAll('input[type=checkbox]:checked')).map((box) => Number(box.value)));
+    const targets = state.reloadTargets.filter((tab) => ids.has(tab.tabId));
+    closeReloadConfirm();
+    await reloadTabs(targets);
+  }
+
+  async function reloadTabs(list) {
+    const targets = Array.isArray(list) ? list : [];
+    if (!targets.length) return;
+    state.stackReloaded = true;
+    for (const tab of targets) {
+      tab.status = 'reloading';
+      try {
+        await chrome.tabs.reload(tab.tabId);
+      } catch (_) {
+        /* restricted tab: the probe below reports it */
+      }
+    }
+    renderStackTabs();
+    stackNote('Reloading ' + targets.length + ' tab' + (targets.length === 1 ? '' : 's') + '…');
+    // Wait for each tab to come back with a live content script, without
+    // letting one slow page stall the whole list.
+    await mapLimit(targets, 4, async (tab) => {
+      for (let i = 0; i < 20; i++) {
+        await sleep(700);
+        const reply = await readTab(tab.tabId, 1);
+        if (reply && reply.ok && reply.meta) {
+          tab.available = true;
+          tab.status = 'ready';
+          tab.error = '';
+          tab.title = reply.meta.title || tab.title;
+          tab.url = reply.meta.url || tab.url;
+          tab.domain = reply.meta.domain || tab.domain;
+          state.stackTabCache[tab.tabId] = { title: tab.title, url: tab.url, domain: tab.domain };
+          renderStackTabs();
+          return;
+        }
+      }
+      tab.available = false;
+      tab.status = 'failed';
+      tab.error = 'no-receiver';
+      renderStackTabs();
+    });
+    const failed = state.stackTabs.filter((tab) => tab.available === false);
+    if (failed.length) {
+      showGrantNote(failed);
     } else {
-      stackNote(text, 'Reload tabs', () => reloadTabs(failed));
+      els.stackNote.textContent = '';
+      toast('Tabs reloaded.');
     }
   }
 
-  async function reloadTabs(failed) {
-    const list = Array.isArray(failed) ? failed : [];
-    state.stackReloaded = true;
-    stackNote('Reloading ' + list.length + ' tab' + (list.length === 1 ? '' : 's') + '…');
-    for (const item of list) {
-      try {
-        await chrome.tabs.reload(item.tabId);
-      } catch (_) {
-        /* restricted tab */
+  // A tab reachable at all: special pages (chrome://, extension pages) are
+  // never injectable, so they are not worth retrying.
+  function injectableUrl(url) {
+    return /^(https?|file):/i.test(String(url || ''));
+  }
+
+  async function injectTabs(list) {
+    const targets = (Array.isArray(list) ? list : []).filter((tab) => tab.available !== true);
+    if (!targets.length || state.stackInjecting) return;
+    state.stackInjecting = true;
+    let done = 0;
+    let loaded = 0;
+    stackNote('Loading SideSavant into ' + targets.length + ' tab' + (targets.length === 1 ? '' : 's') + '…');
+    await mapLimit(targets, 4, async (tab) => {
+      // Remember the attempt so an unloadable tab is not retried in a loop.
+      state.stackTabCache[tab.tabId] = { ...(state.stackTabCache[tab.tabId] || {}), injected: true };
+      tab.status = 'loading';
+      updateTabRow(tab);
+      const reply = await runtimeSend({ type: 'sidesavant:tab-inject', payload: { tabId: tab.tabId } }, CONTEXT_WAIT_MS);
+      if (reply && reply.ok) {
+        const probe = await probeTab(tab, 1);
+        if (probe && probe.ok) loaded += 1;
+      } else {
+        tab.available = false;
+        tab.status = 'failed';
+        tab.error = (reply && reply.error) || 'no-reply';
+        state.stackTabCache[tab.tabId] = {
+          ...(state.stackTabCache[tab.tabId] || {}),
+          available: false,
+          error: tab.error,
+          at: Date.now(),
+        };
+        updateTabRow(tab);
       }
-    }
-    // Wait for each tab to come back with a live content script, without
-    // letting one slow page stall the whole list.
-    await mapLimit(list, 4, async (item) => {
-      for (let i = 0; i < 12; i++) {
-        await sleep(700);
-        const reply = await readTab(item.tabId, 1);
-        if (reply && reply.ok) return;
-      }
+      done += 1;
+      stackNote('Loading SideSavant into ' + done + '/' + targets.length + '…');
     });
-    await refreshTabList();
+    state.stackInjecting = false;
+    state.stackTabsAt = Date.now();
+    const remaining = state.stackTabs.filter((tab) => tab.available === false);
+    if (remaining.length) {
+      stackNote(loaded + ' of ' + targets.length + ' loaded. ' + remaining.length + ' still unreadable.', [
+        ['Reload tabs…', () => openReloadConfirm(remaining)],
+      ]);
+    } else {
+      els.stackNote.textContent = '';
+      toast(loaded + ' tab' + (loaded === 1 ? '' : 's') + ' loaded.');
+    }
   }
 
   async function grantAndRetry(failed) {
-    const list = Array.isArray(failed) ? failed : [];
-    const origins = ['http://*/*', 'https://*/*'];
-    let granted = false;
+    await injectTabs(failed);
+  }
+
+  // A manual retry always forgets the cached attempt, so a tab that failed
+  // once is tried again instead of being skipped.
+  // Jumping keeps the picker open: the user can look at the tab and come back.
+  async function jumpToTab(tab) {
     try {
-      if (!chrome.permissions || typeof chrome.permissions.contains !== 'function') {
-        stackNote('This browser cannot manage site access from the panel.');
-        return;
-      }
-      granted = await chrome.permissions.contains({ origins });
-      if (!granted) granted = await chrome.permissions.request({ origins });
+      await chrome.tabs.update(tab.tabId, { active: true });
+      if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true });
     } catch (_) {
-      granted = false;
+      /* the tab closed meanwhile */
     }
-    if (!granted) {
-      stackNote('Access was not granted. Those tabs stay unreadable.');
-      return;
-    }
-    stackNote('Loading SideSavant into ' + list.length + ' tab' + (list.length === 1 ? '' : 's') + '…');
+  }
+
+  const TAB_SHORT = { 'no-access': 'no access', 'no-receiver': 'not loaded', 'no-reply': 'no reply' };
+
+  function renderReadProgress() {
+    if (!els.stackProgress || !state.stackReading) return;
+    els.stackProgress.hidden = false;
+    const list = state.readProgress || [];
+    const settled = list.filter((item) => item.status !== 'queued' && item.status !== 'reading').length;
+    els.stackProgressTitle.textContent = settled === 0
+      ? 'Reading ' + list.length + ' source' + (list.length === 1 ? '' : 's') + '…'
+      : settled + ' of ' + list.length + ' read';
+    els.stackProgressFill.style.width = Math.round((settled / Math.max(1, list.length)) * 100) + '%';
+    els.stackProgressList.textContent = '';
     for (const item of list) {
-      await runtimeSend({ type: 'sidesavant:tab-inject', payload: { tabId: item.tabId } }, CONTEXT_WAIT_MS);
+      const li = document.createElement('li');
+      li.className = 'stack-progress-item ' + item.status;
+      if (item.status === 'reading') li.append(spinner());
+      const name = document.createElement('span');
+      name.className = 'stack-progress-name';
+      name.textContent = item.title;
+      const detail = document.createElement('span');
+      detail.className = 'stack-progress-detail';
+      detail.textContent = item.detail || (item.status === 'reading' ? 'reading…' : item.status === 'queued' ? 'queued' : '');
+      li.append(name, detail);
+      els.stackProgressList.appendChild(li);
     }
-    await refreshTabList();
+  }
+
+  async function retryTab(tab) {
+    delete state.stackTabCache[tab.tabId];
+    tab.available = null;
+    tab.error = '';
+    tab.status = 'checking';
+    updateTabRow(tab);
+    if (injectableUrl(tab.url)) await injectTabs([tab]);
+    else await probeTab(tab, 1);
   }
 
   async function readTabsForStack(tabIds) {
     const ids = Array.isArray(tabIds) ? tabIds.filter((id) => id != null) : [];
     if (!ids.length || state.stackReading) return;
     state.stackReading = true;
+    state.stackQueue = ids.length;
+    state.stackDone = 0;
     updateStackAdd();
     const maxChars = contextConstant('PER_SOURCE_MAX_CHARS', 1000000);
     const failed = [];
     let added = 0;
     let done = 0;
-    els.stackNote.textContent = 'Reading 0/' + ids.length + '…';
+    els.stackNote.textContent = '';
+    state.readProgress = ids.map((tabId) => {
+      const tab = state.stackTabs.find((item) => item.tabId === tabId);
+      return { tabId, title: tab ? tab.title : ('Tab ' + tabId), status: 'queued', detail: '' };
+    });
+    renderReadProgress();
     await mapLimit(ids, 4, async (tabId) => {
+      const entry = state.readProgress.find((item) => item.tabId === tabId);
+      const tab = state.stackTabs.find((item) => item.tabId === tabId);
+      if (entry) entry.status = 'reading';
+      if (tab) { tab.status = 'reading'; updateTabRow(tab); }
+      renderReadProgress();
       const reply = await readTab(tabId, maxChars);
       done += 1;
+      state.stackDone = done;
+      updateStackAdd();
       if (!reply || !reply.ok) {
-        failed.push({ tabId, error: (reply && reply.error) || 'no-access' });
+        const error = (reply && reply.error) || 'no-access';
+        failed.push({ tabId, error });
+        if (entry) { entry.status = 'error'; entry.detail = TAB_SHORT[error] || error; }
       } else {
         const text = String(reply.text || '');
         if (text.trim()) {
@@ -2288,11 +2681,29 @@
             hash: contentHash(text),
           });
           if (result && result.added) added += 1;
+          if (entry) {
+            entry.status = 'done';
+            entry.detail = formatCount((reply.stats && reply.stats.words) || 0) + ' words'
+              + (reply.stats && reply.stats.truncated ? ' · trimmed' : '');
+          }
+        } else if (entry) {
+          entry.status = 'empty';
+          entry.detail = 'no text';
         }
       }
-      els.stackNote.textContent = 'Reading ' + done + '/' + ids.length + '…';
+      if (tab) {
+        tab.status = tab.available ? 'ready' : 'failed';
+        updateTabRow(tab);
+      }
+      renderReadProgress();
     });
     state.stackReading = false;
+    // Leave the finished card up for a beat so 100% is actually seen.
+    setTimeout(() => {
+      if (!state.stackReading && els.stackProgress) els.stackProgress.hidden = true;
+    }, 500);
+    state.stackQueue = 0;
+    state.stackDone = 0;
     state.stackFailed = failed;
     updateStackAdd();
     if (failed.length) {
@@ -2311,6 +2722,8 @@
 
   function openStackSheet() {
     if (state.stackOpen) return;
+    void dismissStackCallout();
+    closeReloadConfirm();
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : els.stackHead;
     if (state.settingsOpen) closeSettings();
     if (state.historyOpen) closeHistory();
@@ -2330,14 +2743,24 @@
     els.stackHead.setAttribute('aria-expanded', 'true');
     state.stackOpen = true;
     els.stackFilter.value = '';
-    renderStackTabs();
-    void refreshTabList();
+    // Opening the picker again inside the TTL re-renders the cached rows; the
+    // refresh icon (or an expired cache) is what actually touches the tabs.
+    if (state.stackTabs.length && Date.now() - state.stackTabsAt < STACK_TABS_TTL) {
+      renderStackTabs();
+      const failedTabs = state.stackTabs.filter((tab) => tab.available === false);
+      if (failedTabs.length) showGrantNote(failedTabs);
+      else els.stackNote.textContent = '';
+    } else {
+      void refreshTabList(false);
+    }
     setTimeout(() => els.stackFilter.focus(), 260);
   }
 
   function closeStackSheet() {
     if (!state.stackOpen) return;
     state.stackOpen = false;
+    closeReloadConfirm();
+    if (els.stackProgress) els.stackProgress.hidden = true;
     clearTimeout(stackBackdropTimer);
     els.stackSheet.classList.remove('open');
     els.stackBackdrop.classList.remove('open');
@@ -2376,6 +2799,11 @@
       if (run.queue) lines.push('Queued: ' + run.queue);
       if (run.chars) lines.push('Last page: ' + formatCount(run.chars) + ' chars');
       if (run.lastAdded) lines.push('Added: ' + run.lastAdded);
+      if (status !== 'running' && (run.pagesDone || 0) <= 1) {
+        lines.push(run.mode === 'items'
+          ? 'No links were collected from that page. Try Follow pagination, or a page with a list.'
+          : 'No next page was found. Try Links on this page for a listing.');
+      }
     }
     els.harvestProgress.textContent = lines.join('\n');
     const running = harvestRunning();
@@ -2401,7 +2829,7 @@
     renderHarvest();
     toHost('catalog:start', {
       runId,
-      mode: 'pages',
+      mode: state.harvestMode || 'items',
       maxPages: crawl ? crawl.CATALOG_DEFAULT_PAGES : 25,
     });
   }
@@ -2419,6 +2847,7 @@
       ...previous,
       runId: payload.runId || previous.runId || '',
       status: payload.status || 'running',
+      mode: payload.mode || previous.mode || '',
       pagesDone: Number(payload.pagesDone) || 0,
       queue: Number(payload.queue) || 0,
       currentUrl: payload.currentUrl || '',
@@ -2452,6 +2881,9 @@
     state.harvest.status = payload && payload.reason === 'stopped' ? 'stopped' : 'done';
     state.harvest.reason = (payload && payload.reason) || '';
     renderHarvest();
+    // The last page is harvested just before the run ends. Asking for the
+    // final status here pulls it into the stack while the panel is still open.
+    toHost('catalog:status', {});
     toast('Harvest finished: ' + (state.harvest.pagesDone || 0) + ' pages'
       + (state.harvest.reason ? ' (' + state.harvest.reason + ')' : '') + '.');
   }
@@ -2459,12 +2891,12 @@
   // A harvest keeps running across navigations, and every navigation remounts
   // the panel. Pages collected while the panel was closed exist only in the
   // run record, so the stack is reconciled from it whenever a run is reported.
-  function reconcileHarvestPages(pages) {
+  async function reconcileHarvestPages(pages) {
     if (!Array.isArray(pages) || !pages.length) return;
     for (const page of pages) {
       if (!page || !page.text) continue;
       if (stackHasSource(page.url, page.hash)) continue;
-      void addStackSource({
+      await addStackSource({
         kind: 'catalog',
         tabId: ownTabId(),
         url: page.url,
@@ -2496,7 +2928,33 @@
       lastAdded: (state.harvest && state.harvest.lastAdded) || '',
     };
     renderHarvest();
-    reconcileHarvestPages(pages);
+    // Pages are folded in once per run, running or finished: a finished run
+    // still holds the last harvested page, while the watermark keeps a cleared
+    // stack from being replayed.
+    void reconcileHarvestOnce(run);
+  }
+
+  const HARVEST_SEEN_KEY = 'sidesavant:harvestSeen:';
+
+  async function reconcileHarvestOnce(run) {
+    if (!run || !run.runId) return;
+    const key = HARVEST_SEEN_KEY + TAB_ID;
+    const got = await new Promise((resolve) => {
+      try { chrome.storage.session.get(key, resolve); } catch (_) { resolve(null); }
+    });
+    let record = null;
+    try { record = got && got[key] ? JSON.parse(got[key]) : null; } catch (_) { record = null; }
+    const pages = Array.isArray(run.pages) ? run.pages : [];
+    // Pages only ever append, so a count watermark covers a run that grows
+    // while the panel is open without replaying what was already added.
+    const from = record && record.runId === run.runId ? Math.min(Number(record.count) || 0, pages.length) : 0;
+    if (from >= pages.length) return;
+    await reconcileHarvestPages(pages.slice(from));
+    try {
+      chrome.storage.session.set({ [key]: JSON.stringify({ runId: run.runId, count: pages.length }) });
+    } catch (_) {
+      /* ignore */
+    }
   }
 
   function openHarvestSheet() {
@@ -2575,14 +3033,14 @@
     const budgetChars = Math.max(0, Math.floor((Number(state.budgetTokens) || 0) * charsPerToken));
     const room = Math.max(0, budgetChars - otherContextChars());
     const lib = contextLib();
-    const allocation = lib && room > 0
-      ? lib.allocate(room, sources.map((source) => ({
+    const allocation = lib
+      ? lib.allocate(Math.max(0, room), sources.map((source) => ({
         id: source.id,
         chars: Number(source.chars) || 0,
         weight: source.tabId != null && source.tabId === ownTabId() ? 2 : 1,
       })))
-      : [];
-    const assigned = new Map(allocation.map((item) => [item.id, item.assigned]));
+      : null;
+    const assigned = new Map((allocation || []).map((item) => [item.id, item.assigned]));
 
     const blocks = [];
     let n = 0;
@@ -2601,6 +3059,10 @@
         continue;
       }
       const cap = assigned.get(source.id);
+      // With a context library, an unassigned source gets no budget: never send
+      // text past the budget just because allocate() came back empty (for
+      // example when page context already filled it).
+      if (lib && cap == null) continue;
       if (cap === 0) continue;
       if (cap != null && cap > 0 && cap < text.length) {
         text = lib ? lib.trimBlocks(text, cap) : text.slice(0, cap);
@@ -2842,6 +3304,31 @@
     renderStack();
     renderHarvest();
     updateContextMeter();
+    await initStackCallout();
+  }
+
+  // The Stack trigger is a small row above the composer, so the first panel
+  // says what it is for, once, and never again after it is dismissed.
+  const CALLOUT_KEY = 'sidesavant:stackCalloutSeen';
+
+  async function initStackCallout() {
+    if (!els.stackCallout) return;
+    let seen = true;
+    try {
+      seen = Boolean(await storageGet('local', CALLOUT_KEY));
+    } catch (_) {
+      seen = true;
+    }
+    els.stackCallout.hidden = seen || (state.stack.sources || []).length > 0;
+  }
+
+  async function dismissStackCallout() {
+    if (els.stackCallout) els.stackCallout.hidden = true;
+    try {
+      await storageSet('local', CALLOUT_KEY, true);
+    } catch (_) {
+      /* ignore */
+    }
   }
 
   // ── Wiring ─────────────────────────────────────────────────────────────
@@ -2923,6 +3410,7 @@
   els.historyClose.addEventListener('click', closeHistory);
   els.historyBackdrop.addEventListener('click', closeHistory);
   els.newChat.addEventListener('click', () => { void newChat(); });
+  if (els.newChatTop) els.newChatTop.addEventListener('click', () => { void newChat(); });
 
   els.revealKey.addEventListener('click', () => {
     const showing = els.apiKey.type === 'text';
@@ -3000,6 +3488,42 @@
   // ── Stack, harvest, and meter wiring ───────────────────────────────────
 
   els.stackHead.addEventListener('click', openStackSheet);
+  if (els.stackRefresh) {
+    els.stackRefresh.addEventListener('click', () => { void refreshTabList(true); });
+  }
+  if (els.harvestMode) {
+    els.harvestMode.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-mode]');
+      if (!button) return;
+      state.harvestMode = button.dataset.mode;
+      for (const item of els.harvestMode.querySelectorAll('[data-mode]')) {
+        item.setAttribute('aria-checked', String(item === button));
+      }
+    });
+  }
+  // Keep the cached tab list honest while the panel is open: a closed tab is
+  // dropped, a new one makes the list stale so the next open re-reads it.
+  try {
+    chrome.tabs.onRemoved.addListener((tabId) => {
+      state.stackTabs = state.stackTabs.filter((tab) => tab.tabId !== tabId);
+      delete state.stackTabCache[tabId];
+      if (state.stackOpen) renderStackTabs();
+    });
+    chrome.tabs.onCreated.addListener(() => { state.stackTabsAt = 0; });
+  } catch (_) {
+    /* tabs events unavailable */
+  }
+  if (els.reloadCancel) els.reloadCancel.addEventListener('click', closeReloadConfirm);
+  if (els.reloadGo) els.reloadGo.addEventListener('click', () => { void confirmReload(); });
+  if (els.stackCalloutOpen) {
+    els.stackCalloutOpen.addEventListener('click', () => {
+      void dismissStackCallout();
+      openStackSheet();
+    });
+  }
+  if (els.stackCalloutDismiss) {
+    els.stackCalloutDismiss.addEventListener('click', () => { void dismissStackCallout(); });
+  }
   els.stackClose.addEventListener('click', closeStackSheet);
   els.stackBackdrop.addEventListener('click', closeStackSheet);
   els.stackClear.addEventListener('click', () => { void clearStack(); });

@@ -60,14 +60,6 @@ const CONTENT_FILES = [
 ];
 
 async function injectContent(tabId) {
-  const origins = ['http://*/*', 'https://*/*'];
-  let granted = false;
-  try {
-    granted = await chrome.permissions.contains({ origins });
-  } catch (_) {
-    granted = false;
-  }
-  if (!granted) return { ok: false, tabId, error: 'no-permission' };
   try {
     await chrome.scripting.executeScript({ target: { tabId }, files: CONTENT_FILES });
     return { ok: true, tabId };
@@ -224,6 +216,17 @@ function localSet(key, value) {
   });
 }
 
+// HISTORY_BYTES is a byte budget, but String.length counts UTF-16 code units:
+// a title or message in a non-Latin script can look half its real size. Measure
+// the UTF-8 encoding instead (TextEncoder exists in the worker).
+function byteLength(text) {
+  try {
+    return new TextEncoder().encode(String(text)).length;
+  } catch (_) {
+    return String(text).length;
+  }
+}
+
 // One writer for the archive. The chain serializes the async read-merge-write
 // so two panels saving at once cannot drop each other's records.
 let historyChain = Promise.resolve();
@@ -247,7 +250,7 @@ async function upsertHistoryNow(record) {
     createdAt: Number(record.createdAt) || Date.now(),
     updatedAt: Number(record.updatedAt) || Date.now(),
   };
-  entry.bytes = JSON.stringify(entry).length;
+  entry.bytes = byteLength(JSON.stringify(entry));
   list.unshift(entry);
   list.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
   list = list.slice(0, HISTORY_MAX);
@@ -317,8 +320,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'sidesavant:tabs-list') {
-    // No `tabs` permission: Chrome returns the tab objects without url/title,
-    // which is exactly the metadata the picker needs.
+    // Without the `tabs` permission Chrome omits url/title, and with host
+    // access granted it includes them again: pass through whatever is there
+    // rather than dropping names the panel could show.
     chrome.tabs.query({})
       .then((tabs) => sendResponse({
         tabs: (tabs || [])
@@ -328,6 +332,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             windowId: tab.windowId,
             active: Boolean(tab.active),
             index: Number(tab.index) || 0,
+            title: String(tab.title || ''),
+            url: String(tab.url || ''),
           })),
       }))
       .catch(() => sendResponse({ tabs: [] }));
@@ -425,3 +431,82 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   }
   void purgeStackDocuments(tabId);
 });
+
+// ── Boot sweep ───────────────────────────────────────────────────────────
+//
+// The onRemoved cleanup only runs while the worker is awake: a tab closed
+// during a worker sleep (or a browser crash) leaves its keys behind, and a
+// catalog run abandoned mid-harvest keeps a whole run record. Sweep both
+// storage areas once per worker boot. A key whose suffix is a tab id that
+// chrome.tabs.query({}) no longer knows is orphaned; a catalog record older
+// than a day is stale even when its tab is still open (a run is capped at ten
+// minutes). Global keys (history, epoch, apiKey, preferences) carry no tab id
+// and are never touched.
+
+const PER_TAB_PREFIXES = [
+  'sidesavant:chat:',
+  'sidesavant:draft:',
+  'sidesavant:stack:',
+  'sidesavant:attachments:',
+  'sidesavant:mount:',
+  'sidesavant:task:',
+  'sidesavant:catalog:',
+  'sidesavant:catalog-stop:',
+];
+const CATALOG_PREFIXES = ['sidesavant:catalog:', 'sidesavant:catalog-stop:'];
+const CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function perTabKey(key) {
+  for (const prefix of PER_TAB_PREFIXES) {
+    if (!key.startsWith(prefix)) continue;
+    const suffix = key.slice(prefix.length);
+    const tabId = Number(suffix);
+    return {
+      tabId,
+      // Fallback ids ('m<token>', used when the background was unreachable)
+      // are not tab ids and are left to their panel.
+      numeric: Number.isInteger(tabId) && tabId >= 0,
+      catalog: CATALOG_PREFIXES.some((catalogPrefix) => key.startsWith(catalogPrefix)),
+    };
+  }
+  return null;
+}
+
+function recordTime(value) {
+  if (!value || typeof value !== 'object') return 0;
+  return Number(value.updatedAt) || Number(value.startedAt) || Number(value.at) || 0;
+}
+
+async function sweepPerTabKeys() {
+  let live;
+  try {
+    const tabs = await chrome.tabs.query({});
+    live = new Set((tabs || [])
+      .filter((tab) => tab && tab.id != null)
+      .map((tab) => String(tab.id)));
+  } catch (_) {
+    return; // Without the tab list, nothing can be called stale safely.
+  }
+  const now = Date.now();
+  for (const areaName of ['session', 'local']) {
+    try {
+      const area = chrome.storage[areaName];
+      if (!area) continue;
+      const all = await area.get(null);
+      const stale = [];
+      for (const [key, value] of Object.entries(all || {})) {
+        const entry = perTabKey(key);
+        if (!entry) continue;
+        const dead = entry.numeric && !live.has(String(entry.tabId));
+        const at = recordTime(value);
+        const expired = entry.catalog && at > 0 && now - at > CATALOG_MAX_AGE_MS;
+        if (dead || expired) stale.push(key);
+      }
+      if (stale.length) await area.remove(stale);
+    } catch (_) {
+      /* storage went away; the next boot retries */
+    }
+  }
+}
+
+void sweepPerTabKeys();

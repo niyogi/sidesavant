@@ -29,7 +29,7 @@ The design follows one split of responsibility:
 | Web-accessible resource | `panel/panel.html`, exposed to `http://*/*` and `https://*/*` |
 | Options page | `options_ui.page: onboarding/onboarding.html`, `open_in_tab: true` |
 | Permissions | `storage`, `activeTab`, `scripting` |
-| Host permissions | `https://api.subq.ai/*` |
+| Host permissions | `https://api.subq.ai/*`, `http://*/*`, `https://*/*` |
 | Icons | `icons/icon16|32|48|128.png` |
 
 Layering inside a tab:
