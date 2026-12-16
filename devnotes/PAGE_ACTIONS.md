@@ -68,7 +68,7 @@ The walk also aborts early once accumulated characters exceed `120,000 * 1.2` (1
 
 ### How the panel uses the context
 
-- On `panel:ready`, the content script proactively posts `page:context` with full text.
+- On boot, the panel requests `page:context` itself (`ensureContext`) and caches it for 2.5 s.
 - Every chat send calls `ensureContext()` (`extension/panel/panel.js:629`), which requests a fresh `page:context` with an **8 s** timeout (`CONTEXT_WAIT_MS`) and falls back to the last cached `state.page` if the host does not answer.
 - `addContextMessage(page)` (`extension/panel/panel.js:614`) turns the payload into a **hidden user message** whose `apiContent` is built by `pageContextContent()`: URL, title, description, up to 20 headings, then the text inside `<page_text> … </page_text>`.
 - It de-duplicates by `url|title|text.length|selection.length` (`lastContextKey`), so the same page is not re-sent on every turn. Because the key uses lengths, a page whose text changed but kept the same length is treated as unchanged.
@@ -264,6 +264,19 @@ So undo restores the exact inline values that were there before hiding, and remo
 ### Why hide instead of `element.remove()`
 
 `display: none !important` is reversible with the information the content script records. `element.remove()` would detach the node: it cannot be undone without keeping the node (or a clone) and re-inserting it at the right position, it can break page scripts that hold references or listeners to the element, and it permanently changes the DOM structure the page may depend on. Hiding keeps the element connected, so undo can restore the previous inline values exactly, and the page's own code still sees the element. The inline `!important` also beats ordinary author stylesheet rules, so the hide wins without editing classes or attributes.
+
+---
+
+## Automatic actions
+
+The two preference switches in `common/prefs.js` turn the manual actions into opt-in automatic ones. Automation runs in the content script on page load, not when the panel opens.
+
+- `runAutomation()` waits for the page to be visible (background tabs defer), reads the key and preferences, and returns on an excluded domain. It runs once per page load.
+- `autoHideAds()` calls the same candidate heuristics with a `WeakSet` of already-judged elements, sends the descriptors through `common/ads.js` to the background Snap proxy, and hides the chosen ids. A `MutationObserver` window (up to 3 rescans, 20 s) catches late-injected ads without re-asking about the same nodes.
+- Every collection carries a scan id. `page:hide` rejects a stale id, so an in-flight Snap answer cannot hide elements that belong to a newer collection.
+- `autoDetectLegalese()` sends a 7,000-character sample to Snap with one `noul` question (30 s timeout). At 0.6 or higher it opens the panel and queues a plain-English summary prompt; the panel auto-submits it when ready and idle.
+- Domains are normalized to bare lowercase hosts and matched by suffix: `example.com` covers `news.example.com`.
+- Because MV3 content-script fetches use the page's CORS origin, the Snap call goes through `background.js` (`sidesavant:snap`), which imports `panel/api.js`. The panel keeps calling SubQ directly.
 
 ---
 

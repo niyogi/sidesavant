@@ -239,16 +239,17 @@ are read as `answers.<question name>.<field>`:
 ```
 
 For `noul` questions the field is `noul`, a number where higher means more
-likely true. `classifyAds()` hides a candidate only when
+likely true. `common/ads.js` `classify()` hides a candidate only when
 `typeof answer.noul === 'number' && answer.noul >= AD_THRESHOLD` (0.7).
 
 ### Strip ads flow
 
-1. `panel.js` asks the content script for candidates
-   (`page:ad-candidates`). `content.js` heuristically scores visible DOM
+1. The caller asks the content script for candidates
+   (`page:ad-candidates`): the panel for the manual chip, or the content
+   script itself for on-load automation. `content.js` heuristically scores visible DOM
    elements and returns at most 60 descriptors (`c0`, `c1`, …) with tag, role,
    id, class hint, text, iframe src, area, and fixed positioning.
-2. `classifyAds()` builds one `state` block:
+2. `SideSavantAds.classify()` builds one `state` block:
 
    ```
    PAGE
@@ -282,11 +283,48 @@ likely true. `classifyAds()` hides a candidate only when
    }
    ```
 
-4. The ids over threshold are sent back to the content script
-   (`page:hide`), which sets `display: none !important` while recording the
-   previous inline styles, so Undo (`page:undo-hide`) can restore them. Snap
-   never touches the page: heuristics propose, Snap decides, the content
-   script mutates.
+4. The ids over threshold go back to the content script (`page:hide`,
+   carrying the scan id), which sets `display: none !important` while
+   recording the previous inline styles, so Undo (`page:undo-hide`) can
+   restore them. Snap never touches the page: heuristics propose, Snap
+   decides, the content script mutates.
+
+### Legalese detection
+
+The "Translate legalese" preference adds a second Snap use. On page load,
+the content script sends the first 7,000 characters of the page with one
+`noul` question:
+
+```json
+{
+  "model": "subq-snap-1.3",
+  "state": "PAGE TITLE: …\nURL: …\n\n<page sample>",
+  "questions": {
+    "legalese": {
+      "type": "noul",
+      "instructions": "Is this page a legal document such as terms of service, a privacy policy, a license, a contract, or a regulatory disclosure?",
+      "criteria": {
+        "true": "Terms, policy, license, contract, legal notice, or regulatory text",
+        "false": "An article, product page, documentation, blog post, or other ordinary page"
+      }
+    }
+  }
+}
+```
+
+A `noul` of **0.6 or higher** is treated as legalese; the content script then
+opens the panel and queues a plain-English summary prompt for Savant. The
+request carries a 30-second timeout. It is opt-in, runs once per page load, and
+is skipped on excluded domains, without a key, and when the panel is already
+open. The ad-strip Snap chunks use a 60-second timeout.
+
+### The worker proxy
+
+Page-load automation cannot call the API from the content script: MV3 ties
+content-script `fetch` to the page's CORS origin. `content.js` therefore sends
+`{ type: 'sidesavant:snap', payload: { state, questions, timeoutMs } }` to the
+service worker, which imports `panel/api.js` with `importScripts()` and calls
+`SubQ.snap` itself. The panel still calls SubQ directly.
 
 ## Errors
 

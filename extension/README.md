@@ -13,11 +13,19 @@ Open it with the toolbar **S** icon or **⌥S / Alt+S**.
 - **Quick actions.** *Summarize* asks Savant for the gist. *Ask selection*
   quotes the text you selected. *Strip ads* asks `subq-snap-1.3` to judge
   ad-like elements, hides the ones it picks, and offers an Undo.
+- **On-load automation.** With the preference on, ads are hidden as pages
+  load and legal pages open the panel with a plain-English summary.
+- **Explain this.** Highlight text, hover the S, and the selection goes to the
+  panel with the page as context.
+- **History.** Conversations are archived locally and recallable from the
+  history icon in the panel.
 - **Local by design.** The API key, chat history, drafts, and attachments stay
   in `chrome.storage` in this browser. The only network endpoint is
   `https://api.subq.ai`.
 - **Per-tab.** Each tab gets its own panel frame, conversation, draft, and
   attachment tray.
+- **Opt-in automation.** Choose whether the panel hides ads and translates
+  legalese when it opens, and exclude sites you would rather it left alone.
 
 ## Install (unpacked)
 
@@ -37,8 +45,10 @@ extension/
   background/            service worker: action, command, first-run page
   content/content.js     closed-shadow panel host + page bridge
   panel/                 the framed panel: UI, SubQ client, vendored libs
-  onboarding/            post-install / options page
+  onboarding/            post-install / options page + first-run survey
   common/theme.css       bundled Timeless fonts + design tokens
+  common/prefs.js        shared preference storage and domain matching
+  common/ads.js          shared Snap ad-classification prompt
   fonts/                 Timeless Serif, Italic, and Sans (woff2)
   icons/                 toolbar and store icons
 ```

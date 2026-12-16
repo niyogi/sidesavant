@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SideSavant - a second pair of eyes for every tab</title>
+  <meta name="description" content="SideSavant is a page-side AI assistant for Chrome and Chromium browsers, powered by SubQ Savant and Snap by Subquadratic. Chat with any page, strip ads, and read legalese in plain English.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/TimelessSerifVF.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/TimelessSerifItalicVF.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-head">
+    <a class="brand" href="#top" aria-label="SideSavant home">
+      <span class="brand-mark" aria-hidden="true">S</span>
+      <span class="brand-name">Side<em>Savant</em></span>
+    </a>
+    <a class="github" href="https://github.com/niyogi/sidesavant/" target="_blank" rel="noreferrer">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
+        <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0016 8c0-4.42-3.58-8-8-8Z"/>
+      </svg>
+      <span>GitHub</span>
+    </a>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="hero-copy">
+        <h1>A second pair of eyes <em>for every tab.</em></h1>
+        <p class="lede">SideSavant lives in your browser and reads the page you are on. Ask what the article actually says. Let it take the ads out. Hand it a terms-of-service page and get English back. Every tab keeps its own conversation.</p>
+        <div class="cta-row">
+          <a class="btn primary" data-download href="downloads/sidesavant-v0.1.0.zip">Download SideSavant <span class="btn-arrow" aria-hidden="true">↓</span></a>
+          <a class="btn ghost" href="#get-started">How to install</a>
+        </div>
+        <p class="cta-note">Chrome and Chromium browsers · bring your own SubQ API key</p>
+      </div>
+
+      <div class="hero-shot">
+        <div class="shot" aria-hidden="true">
+          <div class="shot-chrome">
+            <span class="traffic"><i></i><i></i><i></i></span>
+            <span class="shot-url">nytimes.com / opinion</span>
+          </div>
+          <div class="shot-body">
+            <div class="shot-page">
+              <div class="shot-title">The quiet case for slower software</div>
+              <div class="shot-meta">Essay · 12 min read</div>
+              <div class="shot-line w95"></div>
+              <div class="shot-line w88"></div>
+              <div class="shot-line w92"></div>
+              <div class="shot-line w60"></div>
+              <div class="shot-ad">Advertisement</div>
+              <div class="shot-line w90"></div>
+              <div class="shot-line w84"></div>
+              <div class="shot-line w70"></div>
+            </div>
+            <div class="shot-panel">
+              <div class="shot-head">
+                <span class="shot-brand"><span class="shot-mark">S</span>Side<em>Savant</em></span>
+                <span class="shot-icons">
+                  <svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.6 8a5.4 5.4 0 105.4-5.4c-1.7 0-3.2.8-4.2 2"/><path d="M2.2 2.4v2.7h2.7"/><path d="M8 5.2V8l2.1 1.3"/></svg>
+                  <svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 5h11M2.5 11h11"/><circle cx="6" cy="5" r="1.4" fill="currentColor"/><circle cx="10.5" cy="11" r="1.4" fill="currentColor"/></svg>
+                  <svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+                </span>
+              </div>
+              <div class="shot-strip">
+                <span class="shot-strip-title">The quiet case for slower software</span>
+                <span class="shot-strip-domain">nytimes.com</span>
+              </div>
+              <div class="shot-chips"><span class="on">Strip ads</span><span>Summarize</span><span>Selection</span></div>
+              <div class="shot-chat">
+                <div class="shot-user">What's the actual argument here?</div>
+                <div class="shot-assistant">
+                  <span class="shot-avatar">S</span>
+                  <p>The piece argues that faster shipping hides its costs. The honest part is the audit section; the opening is mostly mood.</p>
+                </div>
+                <div class="shot-action"><span class="shot-check">✓</span> Hid 6 ad elements <u>Undo</u></div>
+              </div>
+              <div class="shot-composer">Message SideSavant… <span class="shot-send">↑</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section features">
+      <h2 class="section-title">What it does</h2>
+      <div class="feature-grid">
+        <article class="feature">
+          <svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5h7l4 4v7h-11z"/><path d="M9.5 2.5v4h4M5 9h6M5 11.4h4"/></svg>
+          <h3>Reads the page with you</h3>
+          <p>Not a search box with a URL. SideSavant gets the actual text of the page and answers from it - the argument, the evidence, the table you skipped.</p>
+        </article>
+        <article class="feature">
+          <svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><rect x="2.2" y="3" width="11.6" height="10" rx="1.4"/><path d="M3.4 11.2L11.6 4.8M5.2 3l7.4 10"/></svg>
+          <h3>Clears the clutter</h3>
+          <p>Snap looks at the page's suspicious little rectangles, decides which are ads, and hides them. It can run on every page as it loads, with Undo waiting in the panel.</p>
+        </article>
+        <article class="feature">
+          <svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8l1.6 4.1 4.1 1.6-4.1 1.6L8 13.2 6.4 9.1 2.3 7.5l4.1-1.6z"/><path d="M12.6 11.5l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6z"/></svg>
+          <h3>Turns legalese into English</h3>
+          <p>When a page reads like terms, a policy, or a license, SideSavant notices and offers a plain-language summary: what it says, what you are agreeing to, and what is one-sided.</p>
+        </article>
+        <article class="feature">
+          <svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><path d="M4.4 2.2H2.6v2.4M11.6 2.2h1.8v2.4M4.4 13.8H2.6v-2.4M11.6 13.8h1.8v-2.4"/><path d="M8 5.2v5.6M6.2 10.8h3.6"/></svg>
+          <h3>Explains what you highlight</h3>
+          <p>Select a sentence, hover the little S, and choose Explain this. The panel opens with the selection and the page in hand, already answering.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section models">
+      <h2 class="section-title">Why Savant and Snap</h2>
+      <div class="model-grid">
+        <article class="model">
+          <h3>Savant for the long haul</h3>
+          <p>SubQ Savant has a <strong>4M-token context window</strong>. A whole terms of service, a 60-page filing, an entire comment thread, or a stack of documents fits in one pass. No chunking, no lossy summary of a summary. Chunky pages are the point.</p>
+        </article>
+        <article class="model">
+          <h3>Snap for the quick verdict</h3>
+          <p>SubQ Snap is a <strong>decision model</strong>: it answers typed questions - yes/no, pick one, rate it - with probabilities attached. <em>Is this an ad? Does this read like legalese?</em> Fast and cheap enough to ask on every page, and structured enough for code to act on.</p>
+        </article>
+      </div>
+      <p class="model-close"><span class="serif">Savant reads. Snap decides.</span> <span>Then SideSavant does something about it.</span></p>
+    </section>
+
+    <section class="section start" id="get-started">
+      <div class="start-copy">
+        <h2 class="section-title">Get started</h2>
+        <ol class="steps">
+          <li>
+            <span class="step-num" aria-hidden="true">1</span>
+            <div><p class="step-title">Download and unzip</p><p class="step-body">Grab the ZIP, then unpack it somewhere you will remember.</p></div>
+          </li>
+          <li>
+            <span class="step-num" aria-hidden="true">2</span>
+            <div><p class="step-title">Load it into your browser</p><p class="step-body">Open <code>chrome://extensions</code>, turn on <strong>Developer mode</strong>, choose <strong>Load unpacked</strong>, and pick the unzipped folder.</p></div>
+          </li>
+          <li>
+            <span class="step-num" aria-hidden="true">3</span>
+            <div><p class="step-title">Drop in your key</p><p class="step-body">The welcome page opens. Paste a SubQ API key and save. Then press <kbd>⌥</kbd><kbd>S</kbd> on any page.</p></div>
+          </li>
+        </ol>
+        <p class="browser-note">Works in Chrome, Edge, Brave, Arc, Opera, and anything else Chromium under the hood.</p>
+      </div>
+
+      <aside class="download-card">
+        <div class="download-brand"><span class="brand-mark" aria-hidden="true">S</span><span class="brand-name">Side<em>Savant</em></span></div>
+        <p class="download-version">Unpacked extension <span class="dot"></span> Manifest V3 <span class="dot"></span> <span data-version>v0.1.0</span></p>
+        <a class="btn primary wide" data-download href="downloads/sidesavant-v0.1.0.zip">Download the ZIP <span class="btn-arrow" aria-hidden="true">↓</span></a>
+        <p class="download-note">No account with us. No tracking. You bring the SubQ key.</p>
+        <div class="download-rule"></div>
+        <p class="download-key">Need a key? <a href="https://console.subq.ai" target="_blank" rel="noreferrer">console.subq.ai <span aria-hidden="true">↗</span></a></p>
+      </aside>
+    </section>
+
+    <section class="privacy-band">
+      <div class="privacy-inner">
+        <h2 class="privacy-title">Private by default, <em>in the boring way.</em></h2>
+        <div class="privacy-grid">
+          <div class="privacy-item">
+            <span class="privacy-num" aria-hidden="true">01</span>
+            <p>Every request goes straight to Subquadratic at <code>api.subq.ai</code>. There is no SideSavant server in the middle.</p>
+          </div>
+          <div class="privacy-item">
+            <span class="privacy-num" aria-hidden="true">02</span>
+            <p>Your key, conversations, drafts, and attachments stay in this browser's extension storage. No analytics, no telemetry, no pixels.</p>
+          </div>
+          <div class="privacy-item">
+            <span class="privacy-num" aria-hidden="true">03</span>
+            <p>Want SubQ to keep nothing after a request? Enable ZDR in the <a href="https://console.subq.ai/settings" target="_blank" rel="noreferrer">Subquadratic console</a>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-foot">
+    <div class="foot-brand">
+      <span class="brand-mark small" aria-hidden="true">S</span>
+      <span>Made with Savant by <a href="https://subq.ai" target="_blank" rel="noreferrer">Subquadratic</a></span>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/niyogi/sidesavant/" target="_blank" rel="noreferrer">GitHub</a>
+      <span class="foot-dot" aria-hidden="true"></span>
+      <span>No tracking</span>
+    </div>
+  </footer>
+</body>
+</html>

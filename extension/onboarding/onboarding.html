@@ -49,9 +49,54 @@
           </div>
         </div>
 
+        <section class="survey" id="survey" hidden aria-labelledby="survey-title">
+          <div class="survey-head">
+            <h2 class="survey-title" id="survey-title" tabindex="-1">A couple of preferences.</h2>
+            <span class="survey-status" id="survey-status" role="status"></span>
+          </div>
+
+          <div class="survey-row">
+            <div class="survey-copy">
+              <span class="survey-name" id="survey-ads-title">Hide ads automatically</span>
+              <span class="survey-sub" id="survey-ads-sub">Runs as pages load, except on sites you exclude. Snap hides the clutter.</span>
+            </div>
+            <button class="switch" id="survey-ads" type="button" role="switch" aria-checked="false" aria-labelledby="survey-ads-title" aria-describedby="survey-ads-sub"><span class="switch-knob"></span></button>
+          </div>
+
+          <div class="survey-row">
+            <div class="survey-copy">
+              <span class="survey-name" id="survey-legal-title">Translate legalese</span>
+              <span class="survey-sub" id="survey-legal-sub">On legal-looking pages, opens the panel and asks for a plain-English summary.</span>
+            </div>
+            <button class="switch" id="survey-legal" type="button" role="switch" aria-checked="false" aria-labelledby="survey-legal-title" aria-describedby="survey-legal-sub"><span class="switch-knob"></span></button>
+          </div>
+
+          <div class="survey-exclude" id="survey-exclude" hidden>
+            <label class="survey-exclude-label" for="survey-domain">Excluded sites</label>
+            <div class="survey-domain-row">
+              <input class="survey-domain-input" id="survey-domain" type="text" placeholder="example.com" autocomplete="off" spellcheck="false" aria-describedby="survey-status">
+              <button class="survey-domain-add" id="survey-domain-add" type="button">Add</button>
+            </div>
+            <div class="survey-chips" id="survey-chips"></div>
+          </div>
+
+          <div class="survey-foot">
+            <span>You can change these anytime in Settings.</span>
+            <button class="survey-done" id="survey-done" type="button">Done</button>
+          </div>
+        </section>
+
         <div class="shortcut">
           <span class="keys"><kbd>⌥</kbd><kbd>S</kbd></span>
           <span class="shortcut-copy">Open the panel on any page.<span>Alt + S on Windows and Linux.</span></span>
+        </div>
+
+        <div class="privacy-line">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="7" width="10" height="7" rx="1.4"/>
+            <path d="M5.5 7V5.2a2.5 2.5 0 015 0V7"/>
+          </svg>
+          <p><strong>Private by design.</strong> No tracking, no analytics. Your key, conversations, and attachments are stored in this browser; the only thing sent anywhere is the SubQ requests needed to answer you or run the automations you turn on.</p>
         </div>
       </section>
 
@@ -108,6 +153,7 @@
   </div>
 
   <script src="../panel/api.js"></script>
+  <script src="../common/prefs.js"></script>
   <script src="onboarding.js"></script>
 </body>
 </html>

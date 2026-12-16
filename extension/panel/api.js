@@ -221,7 +221,9 @@
     }
   }
 
-  window.SubQ = {
+  // globalThis is window in an extension page and the worker global in the
+  // service worker, which imports this file for background Snap calls.
+  globalThis.SubQ = {
     BASE,
     CHAT_MODEL,
     SNAP_MODEL,

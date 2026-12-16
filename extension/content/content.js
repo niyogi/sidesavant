@@ -14,11 +14,13 @@
   // A second injection (background.js falls back to scripting.executeScript)
   // must toggle the existing panel, not build a second one.
   if (window.__sideSavant && typeof window.__sideSavant.alive === 'function' && window.__sideSavant.alive()) {
-    window.__sideSavant.toggle();
+    // The background always follows an on-demand injection with an explicit
+    // toggle message, so this copy must not toggle a panel it did not open.
     return;
   }
 
   const HOST_ID = 'sidesavant-panel-host';
+  const PICKER_ID = 'sidesavant-picker-host';
   const DEFAULT_WIDTH = 424;
   const MIN_WIDTH = 340;
   const MAX_WIDTH = 720;
@@ -36,6 +38,8 @@
   try {
     const stale = document.getElementById(HOST_ID);
     if (stale && stale.getAttribute('data-sidesavant') === 'host') stale.remove();
+    const stalePicker = document.getElementById(PICKER_ID);
+    if (stalePicker) stalePicker.remove();
   } catch (_) {
     /* noop */
   }
@@ -58,9 +62,29 @@
   let lastToggleAt = 0;
 
   // Ad candidates from the latest collection, by id assigned in this tab.
+  // A scan id guards against a slow Snap answer hiding elements from a newer
+  // collection that reused the same c0… ids.
   const candidates = new Map();
+  let scanSeq = 0;
+  let activeScanId = '';
+
   // Elements this panel hid, so the user can put them back.
   const hidden = new Map();
+
+  // Panel prompt plumbing: automation can open the panel and hand it a prompt
+  // before the iframe has finished booting. A queue because the picker and the
+  // legal-page check can both want to say something.
+  const pendingPrompts = [];
+  let panelReady = false;
+
+  // Page-load automation state.
+  let automationStarted = false;
+  let automationRunning = false;
+  let automationWaiting = false;
+  let autoAdsBusy = false;
+  let autoRescanTimer = null;
+  let autoRescanRuns = 0;
+  const autoSeen = new WeakSet();
 
   const clampWidth = (value) => {
     const room = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, window.innerWidth - 16));
@@ -163,7 +187,7 @@
 
   function contextPayload(withText) {
     const m = meta();
-    const payload = { meta: m, text: '', stats: null };
+    const payload = { meta: m, text: '', stats: null, hiddenCount: hidden.size };
     if (withText) {
       const text = readableText();
       payload.text = text;
@@ -253,7 +277,14 @@
     };
   }
 
-  function collectAdCandidates() {
+  function collectAdCandidates(skip) {
+    // Detached nodes would otherwise be retained until Undo forever.
+    for (const el of hidden.keys()) {
+      if (!el.isConnected) hidden.delete(el);
+    }
+    scanSeq += 1;
+    const scanId = 's' + scanSeq;
+    activeScanId = scanId;
     candidates.clear();
     const scored = [];
     const seen = new Set();
@@ -262,6 +293,7 @@
     for (el of all) {
       if (!el || el === host || seen.has(el)) continue;
       seen.add(el);
+      if (skip && skip.has(el)) continue;
       const score = hintFor(el);
       if (score <= 0) continue;
       if (!isVisible(el)) continue;
@@ -288,10 +320,11 @@
       candidates.set(id, item.el);
       return describe(item.el, id);
     });
-    return { meta: meta(), candidates: list };
+    return { scanId, meta: meta(), candidates: list };
   }
 
-  function hideByIds(ids) {
+  function hideByIds(scanId, ids) {
+    if (scanId && scanId !== activeScanId) return { hidden: 0, undoable: hidden.size, stale: true };
     let count = 0;
     for (const id of Array.isArray(ids) ? ids : []) {
       const el = candidates.get(id);
@@ -323,6 +356,188 @@
     }
     hidden.clear();
     return { restored: count };
+  }
+
+  // ── Page-load automation ─────────────────────────────────────────────────
+  // The panel is not required. When the user opts in, the content script asks
+  // the worker to run Snap (it cannot call the API directly under MV3), then
+  // hides what Snap picks. Everything here is silent and best-effort.
+
+  function localGet(keys) {
+    return new Promise((resolve) => {
+      try {
+        chrome.storage.local.get(keys, (got) => {
+          void chrome.runtime.lastError;
+          resolve(got || {});
+        });
+      } catch (_) {
+        resolve({});
+      }
+    });
+  }
+
+  function snapViaWorker(args) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        fn(value);
+      };
+      if (args.signal) {
+        if (args.signal.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        args.signal.addEventListener('abort', () => finish(reject, new DOMException('Aborted', 'AbortError')), { once: true });
+      }
+      try {
+        chrome.runtime.sendMessage({
+          type: 'sidesavant:snap',
+          payload: {
+            state: args.state,
+            questions: args.questions,
+            timeoutMs: args.timeoutMs || 60000,
+          },
+        }, (response) => {
+          const runtimeError = chrome.runtime.lastError;
+          if (runtimeError) {
+            finish(reject, new Error(runtimeError.message));
+            return;
+          }
+          if (!response || !response.ok) {
+            const error = new Error((response && response.error && response.error.message) || 'Snap failed');
+            error.status = response && response.error ? response.error.status || 0 : 0;
+            finish(reject, error);
+            return;
+          }
+          finish(resolve, response.result);
+        });
+      } catch (error) {
+        finish(reject, error);
+      }
+    });
+  }
+
+  async function autoHideAds() {
+    if (autoAdsBusy) return;
+    autoAdsBusy = true;
+    try {
+      const collected = collectAdCandidates(autoSeen);
+      if (!collected.candidates.length) return;
+      // Judge each element once. Mark before the await so a rescan while Snap
+      // is thinking cannot ask about the same nodes again.
+      for (const candidate of collected.candidates) {
+        const el = candidates.get(candidate.id);
+        if (el) autoSeen.add(el);
+      }
+      const ids = await SideSavantAds.classify({
+        meta: collected.meta,
+        candidates: collected.candidates,
+        snap: snapViaWorker,
+      });
+      if (ids.length) hideByIds(collected.scanId, ids);
+    } catch (_) {
+      /* automation never interrupts the page */
+    } finally {
+      autoAdsBusy = false;
+    }
+  }
+
+  // Ads are often injected after document_idle. Watch briefly, re-scan with
+  // the already-judged set, and stop after a few passes.
+  function watchForLateAds() {
+    if (!document.body || typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(() => {
+      if (autoRescanRuns >= 3) {
+        observer.disconnect();
+        return;
+      }
+      clearTimeout(autoRescanTimer);
+      autoRescanTimer = setTimeout(() => {
+        autoRescanRuns += 1;
+        void autoHideAds();
+      }, 1200);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    setTimeout(() => observer.disconnect(), 20000);
+  }
+
+  async function autoDetectLegalese() {
+    try {
+      if (open || !document.body) return;
+      const sample = String(document.body.innerText || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 7000);
+      if (sample.length < 600) return;
+      const response = await snapViaWorker({
+        state: 'PAGE TITLE: ' + (document.title || '') + '\nURL: ' + location.href + '\n\n' + sample,
+        questions: {
+          legalese: {
+            type: 'noul',
+            instructions: 'Is this page a legal document such as terms of service, a privacy policy, a license, a contract, or a regulatory disclosure?',
+            criteria: {
+              true: 'Terms, policy, license, contract, legal notice, or regulatory text',
+              false: 'An article, product page, documentation, blog post, or other ordinary page',
+            },
+          },
+        },
+        timeoutMs: 30000,
+      });
+      const raw = response && response.answers && response.answers.legalese && response.answers.legalese.noul;
+      const score = typeof raw === 'boolean' ? (raw ? 1 : 0) : raw;
+      if (typeof score !== 'number' || score < 0.6) return;
+      if (open) return;
+      show();
+      queuePrompt({
+        text: 'This page reads like a legal document. Summarize it in plain English: what it actually says, the obligations it creates, and anything unusual or one-sided I should pay attention to. Keep it tight and point to sections.',
+        display: 'Summarize this legal document',
+      });
+    } catch (_) {
+      /* silent */
+    }
+  }
+
+  function runAutomation() {
+    if (automationStarted || automationRunning) return Promise.resolve();
+    automationRunning = true;
+    return runAutomationNow().finally(() => { automationRunning = false; });
+  }
+
+  async function runAutomationNow() {
+    if (automationStarted) return;
+    if (document.visibilityState === 'hidden') {
+      if (automationWaiting) return;
+      automationWaiting = true;
+      document.addEventListener('visibilitychange', function onVisible() {
+        if (document.visibilityState !== 'visible') return;
+        document.removeEventListener('visibilitychange', onVisible);
+        automationWaiting = false;
+        void runAutomation();
+      });
+      return;
+    }
+
+    let prefs;
+    try {
+      prefs = await SideSavantPrefs.read();
+    } catch (_) {
+      return;
+    }
+    if (!prefs.autoHideAds && !prefs.autoLegalSummary) return;
+    const got = await localGet('sidesavant:apiKey');
+    if (!got['sidesavant:apiKey']) return;
+    if (SideSavantPrefs.isExcluded(location.hostname, prefs.excludedDomains)) return;
+    automationStarted = true;
+
+    if (prefs.autoHideAds) {
+      // Watch first so ads injected during the initial Snap round are caught,
+      // and let legal detection run alongside instead of behind a long scan.
+      watchForLateAds();
+      void autoHideAds();
+    }
+    if (prefs.autoLegalSummary) await autoDetectLegalese();
   }
 
   // ── Panel host ────────────────────────────────────────────────────────────
@@ -400,7 +615,19 @@
       // unreachable and the real tab id never arrives.
       const mountId = tabId == null ? 'm' + token.slice(0, 8) : String(tabId);
       const query = new URLSearchParams({ token, tabId: mountId });
-      frame.src = base + '?' + query.toString();
+      const url = base + '?' + query.toString();
+      // panel.html is web-accessible, so the token in its URL alone proves
+      // nothing: a page can frame it with a token of its own. The panel boots
+      // only when the URL token matches this record, which lives in extension
+      // storage the page cannot read. Write it before the iframe loads.
+      try {
+        chrome.storage.local.set({ ['sidesavant:mount:' + mountId]: { token, at: Date.now() } }, () => {
+          void chrome.runtime.lastError;
+          frame.src = url;
+        });
+      } catch (_) {
+        frame.src = url;
+      }
     };
 
     if (tabId != null) start();
@@ -464,6 +691,7 @@
     // A host that exists but is no longer in the document was removed by a
     // newer extension context. Do not rebuild it from this stale one.
     if (host && !host.isConnected) return;
+    hidePicker();
     if (!host) buildPanel();
     open = true;
     if (wrap) wrap.inert = false;
@@ -474,6 +702,7 @@
 
   function hide() {
     open = false;
+    pendingPrompts.length = 0;
     if (wrap) {
       wrap.classList.remove('open');
       wrap.inert = true;
@@ -498,6 +727,208 @@
     }
   }
 
+  // ── Prompt handoff ────────────────────────────────────────────────────────
+  // The picker and the legal-page automation can both want to say something
+  // in the panel. If the iframe is not ready yet, hold the prompt until it is.
+
+  function queuePrompt(prompt) {
+    if (!prompt || !prompt.text) return;
+    pendingPrompts.push(prompt);
+    if (pendingPrompts.length > 3) pendingPrompts.shift();
+    if (panelReady) flushPrompts();
+  }
+
+  function flushPrompts() {
+    while (pendingPrompts.length && frame) {
+      post('host:auto-prompt', pendingPrompts.shift());
+    }
+  }
+
+  // ── Selection picker ──────────────────────────────────────────────────────
+  // Select text, then hover the small S at the end of the selection. It opens
+  // into one action: Explain this. The picker is its own closed shadow root so
+  // page CSS cannot touch it, and it uses system faces at this tiny size.
+
+  let pickerHost = null;
+  let pickerButton = null;
+  let pickerText = '';
+  let pickerTimer = null;
+
+  function editableNode(node) {
+    const el = node && node.nodeType === Node.ELEMENT_NODE ? node : node && node.parentElement;
+    if (!el) return false;
+    if (el.isContentEditable) return true;
+    return Boolean(el.closest && el.closest('input, textarea, select, [contenteditable="true"]'));
+  }
+
+  function ensurePicker() {
+    if (pickerHost) return;
+    pickerHost = document.createElement('div');
+    pickerHost.id = PICKER_ID;
+    pickerHost.style.cssText = 'all:initial;position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;display:none;';
+
+    const shadow = pickerHost.attachShadow({ mode: 'closed' });
+    const style = document.createElement('style');
+    style.textContent = `
+      :host { all: initial; }
+      .picker {
+        box-sizing: border-box;
+        pointer-events: auto;
+        display: inline-flex; align-items: center;
+        height: 27px; padding: 0 5px;
+        max-width: 27px; overflow: hidden; white-space: nowrap;
+        border: 1px solid #d8d2c9; border-radius: 999px;
+        background: #f0ede8; color: #141311;
+        font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif;
+        font-size: 11px; line-height: 1;
+        box-shadow: 0 2px 10px rgba(20,19,17,.16);
+        cursor: pointer;
+        transition: max-width 220ms cubic-bezier(.2,.7,.2,1), background 160ms ease, border-color 160ms ease;
+      }
+      .mark {
+        width: 15px; flex: none;
+        display: inline-flex; align-items: center; justify-content: center;
+        font-family: 'Iowan Old Style', Palatino, Georgia, serif;
+        font-size: 15px; padding-top: 1px;
+      }
+      .label {
+        opacity: 0; width: 0; overflow: hidden; padding-left: 0;
+        transition: opacity 150ms ease;
+      }
+      .picker:hover, .picker:focus-visible {
+        max-width: 170px; background: #fff; border-color: #bdb6ab;
+      }
+      .picker:focus-visible {
+        outline: 2px solid #0834bc; outline-offset: 2px;
+      }
+      .picker:hover .label, .picker:focus-visible .label { opacity: 1; width: auto; padding-left: 6px; }
+      .picker.flip { flex-direction: row-reverse; }
+      .picker.flip .label { padding-left: 0; }
+      .picker.flip:hover .label, .picker.flip:focus-visible .label { padding-left: 0; padding-right: 6px; }
+      @media (prefers-reduced-motion: reduce) {
+        .picker, .label { transition: none; }
+      }
+    `;
+
+    pickerButton = document.createElement('button');
+    pickerButton.type = 'button';
+    pickerButton.className = 'picker';
+    pickerButton.setAttribute('aria-label', 'Explain this selection');
+    const mark = document.createElement('span');
+    mark.className = 'mark';
+    mark.setAttribute('aria-hidden', 'true');
+    mark.textContent = 'S';
+    const label = document.createElement('span');
+    label.className = 'label';
+    label.textContent = 'Explain this';
+    pickerButton.append(mark, label);
+    pickerButton.addEventListener('click', () => {
+      const text = pickerText;
+      hidePicker();
+      try { window.getSelection().removeAllRanges(); } catch (_) { /* noop */ }
+      explainText(text);
+    });
+
+    shadow.append(style, pickerButton);
+    (document.documentElement || document.body).appendChild(pickerHost);
+  }
+
+  function explainText(text) {
+    if (!text) return;
+    show();
+    queuePrompt({
+      text: 'explain this:\n\n' + text,
+      display: 'Explain this: “' + text.slice(0, 120) + (text.length > 120 ? '…' : '') + '”',
+    });
+  }
+
+  function hidePicker() {
+    if (!pickerHost) return;
+    pickerHost.style.display = 'none';
+    pickerText = '';
+  }
+
+  function positionPicker() {
+    try {
+      placePicker();
+    } catch (_) {
+      hidePicker();
+    }
+  }
+
+  function placePicker() {
+    const selection = window.getSelection ? window.getSelection() : null;
+    if (!selection || selection.isCollapsed || !selection.rangeCount) {
+      hidePicker();
+      return;
+    }
+    const text = String(selection).trim();
+    if (!text) {
+      hidePicker();
+      return;
+    }
+    const anchor = selection.anchorNode;
+    if (!anchor || editableNode(anchor)) {
+      hidePicker();
+      return;
+    }
+    if (host && host.contains(anchor)) {
+      hidePicker();
+      return;
+    }
+    const range = selection.getRangeAt(0);
+    const rects = range.getClientRects();
+    const rect = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
+    if (!rect || (!rect.width && !rect.height)) {
+      hidePicker();
+      return;
+    }
+    ensurePicker();
+    pickerText = text.slice(0, 20000);
+    const top = rect.bottom + 6 + 29 > window.innerHeight
+      ? Math.max(6, rect.top - 35)
+      : Math.min(window.innerHeight - 36, Math.max(6, rect.bottom + 6));
+    if (rect.right > window.innerWidth - 190) {
+      pickerHost.style.left = 'auto';
+      pickerHost.style.right = Math.max(6, window.innerWidth - rect.right) + 'px';
+      pickerButton.classList.add('flip');
+    } else {
+      pickerHost.style.right = 'auto';
+      pickerHost.style.left = Math.max(6, rect.right - 13) + 'px';
+      pickerButton.classList.remove('flip');
+    }
+    pickerHost.style.top = top + 'px';
+    pickerHost.style.display = 'block';
+  }
+
+  function schedulePicker() {
+    clearTimeout(pickerTimer);
+    pickerTimer = setTimeout(positionPicker, 130);
+  }
+
+  document.addEventListener('selectionchange', schedulePicker);
+  document.addEventListener('mouseup', schedulePicker, true);
+  document.addEventListener('mousedown', (event) => {
+    if (pickerHost && event.composedPath().includes(pickerHost)) return;
+    hidePicker();
+  }, true);
+  window.addEventListener('scroll', hidePicker, true);
+  window.addEventListener('resize', hidePicker);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') hidePicker();
+  }, true);
+
+  // Keyboard path for the same action: no mouse needed to explain a selection.
+  document.addEventListener('keydown', (event) => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (String(event.key).toLowerCase() !== 'e') return;
+    const selection = window.getSelection ? window.getSelection() : null;
+    const text = selection ? String(selection).trim() : '';
+    if (!text) return;
+    event.preventDefault();
+    explainText(text.slice(0, 20000));
+  }, true);
+
   // ── Panel messages ────────────────────────────────────────────────────────
 
   window.addEventListener('message', (event) => {
@@ -511,7 +942,8 @@
     const { type, payload } = data;
     switch (type) {
       case 'panel:ready':
-        post('page:context', contextPayload(true));
+        panelReady = true;
+        flushPrompts();
         break;
       case 'page:context':
         post('page:context', contextPayload(true));
@@ -523,7 +955,7 @@
         post('page:ad-candidates', collectAdCandidates());
         break;
       case 'page:hide':
-        post('page:hide-result', hideByIds(payload && payload.ids));
+        post('page:hide-result', hideByIds(payload && payload.scanId, payload && payload.ids));
         break;
       case 'page:undo-hide':
         post('page:undo-result', undoHidden());
@@ -587,5 +1019,24 @@
     });
   } catch (_) {
     /* runtime went away (extension reload) */
+  }
+
+  // Opt-in page-load automation. It must never block the rest of the page.
+  void runAutomation();
+
+  // Flipping a switch on while the page is already open should work without a
+  // reload, as long as automation has not begun yet.
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || automationStarted) return;
+      const keys = SideSavantPrefs.KEYS;
+      const turnedOn =
+        (changes[keys.autoHideAds] && changes[keys.autoHideAds].newValue) ||
+        (changes[keys.autoLegalSummary] && changes[keys.autoLegalSummary].newValue);
+      const keySet = changes['sidesavant:apiKey'] && changes['sidesavant:apiKey'].newValue;
+      if (turnedOn || keySet) void runAutomation();
+    });
+  } catch (_) {
+    /* runtime went away */
   }
 })();

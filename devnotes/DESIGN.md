@@ -85,8 +85,8 @@ The tokens live in `:root` in `extension/common/theme.css`.
 | `--ink-2` | `#2a2724` | Assistant prose, chip labels, secondary headings |
 | `--ink-3` | `#3a3733` | Deepest secondary ink (defined in the scale) |
 | `--muted` | `#6b6760` | Body copy on onboarding, helper text, metadata |
-| `--soft` | `#7a756e` | Intermediate subdued text |
-| `--faint` | `#8a857d` | Placeholders, glyphs, fineprint, disabled-ish text |
+| `--soft` | `#716c65` | Intermediate subdued text |
+| `--faint` | `#6f6a63` | Placeholders, glyphs, fineprint, disabled-ish text |
 
 ### Lines
 
@@ -104,7 +104,7 @@ The tokens live in `:root` in `extension/common/theme.css`.
 | `--blue-tint` | `#e8ecfa` | Notice background, focus ring glow |
 | `--orange` | `#d0582f` | Reserved editorial accent; defined in the scale but not currently used in the UI |
 | `--rust` | `#c4553a` | Error status text |
-| `--green` | `#4a7a3a` | Success status, completed chip, action-card check |
+| `--green` | `#3f6a31` | Success status, completed chip, action-card check |
 | `--yellow` | `#f2dc5d` | Text selection, toast action link |
 
 Accent discipline is strict. Ink is the default action color: the send button,
@@ -459,4 +459,20 @@ the mock panel takes the full width. `prefers-reduced-motion` removes the
 | `extension/panel/panel.js` | Rendering, streaming, markdown, chips, sheet, toasts, attachments |
 | `extension/onboarding/onboarding.html` | Welcome page structure and mock illustration |
 | `extension/onboarding/onboarding.css` | Page-scale layout, setup card, mock panel, responsive rules |
-| `extension/onboarding/onboarding.js` | Key entry, reveal, verification, save |
+| `extension/onboarding/onboarding.js` | Key entry, reveal, verification, save, first-run survey |
+
+## 11. First-run survey, privacy line, and uninstall page
+
+The survey continues the onboarding page rather than becoming a second screen. It is a `paper-2` card with a hairline border, revealed directly under the setup card only after a key exists; the reveal is a 380 ms rise. Two switch rows use the same 33×19 px track and 15 px knob as the panel, with the "Excluded sites" editor appearing only when a switch is on. **Done** records `prefsSurveyed`; the switches themselves save immediately.
+
+The privacy statement is one quiet line under the shortcut: a 13 px lock glyph, then "Private by design." in muted ink and the rest in faint ink at 11.5 px. It claims exactly what the architecture supports: no tracking or analytics, key/conversations/attachments stored in this browser, and the SubQ request as the only thing sent anywhere. No badge, no eyebrow, no second card.
+
+The uninstall page (`site/uninstall.html`) is standalone because a `chrome-extension://` page no longer exists after removal. It reuses the paper palette and the bundled Timeless faces (copied under `site/fonts/`): one large serif thank-you, a short aside, a hairline link home, and the Subquadratic footer. No survey, no form, no tracking.
+
+## 12. Selection picker and history
+
+The picker is a second closed-shadow surface on the page, not part of the panel. It is a 27 px warm-cream pill holding a serif S; hover (or focus) expands it to "Explain this" with a 220 ms width transition on the same `cubic-bezier(.2,.7,.2,1)`. Near the right edge it flips: the pill anchors to the right and the label grows leftward. It uses system serif/sans at 11–15 px rather than exposing the bundled fonts to the page, and it disappears on scroll, outside click, Escape, or a collapsed selection.
+
+History reuses the settings sheet language exactly: paper surface, hairline border, serif title, rows separated by air rather than boxes. Each record is a serif title (two-line clamp) over a 9.5 px metadata line - domain, a 2 px dot, relative time - with a small blue-tinted **Current** marker. The empty state is two sentences, not an illustration. **New chat** is the only filled button, pinned to the footer above a one-line local-storage note.
+
+Automation adds no new page furniture: hidden ads simply disappear, and the panel's existing action card is the only feedback (with Undo). The legal-page automation uses the panel itself as its surface.

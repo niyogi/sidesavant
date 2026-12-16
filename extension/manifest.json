@@ -16,7 +16,7 @@
     "service_worker": "background/background.js"
   },
   "action": {
-    "default_title": "Open SideSavant (⌥S)",
+    "default_title": "Open SideSavant (\u2325S)",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
@@ -47,6 +47,8 @@
         "file:///*"
       ],
       "js": [
+        "common/prefs.js",
+        "common/ads.js",
         "content/content.js"
       ],
       "run_at": "document_idle",

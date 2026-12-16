@@ -23,7 +23,7 @@ The design follows one split of responsibility:
 | Piece | Declaration |
 | --- | --- |
 | Background | `background.service_worker: background/background.js` |
-| Content script | `content/content.js`, matches `http://*/*` and `https://*/*`, `run_at: document_idle`, `all_frames: false` |
+| Content script | `common/prefs.js`, `common/ads.js`, `content/content.js`; matches `http://*/*`, `https://*/*`, `file:///*`, `run_at: document_idle`, `all_frames: false` |
 | Toolbar action | `action` with icons and title "Open SideSavant (⌥S)"; no popup, so `chrome.action.onClicked` fires |
 | Command | `toggle-panel`, suggested key `Alt+S` for both `default` and `mac` |
 | Web-accessible resource | `panel/panel.html`, exposed to `http://*/*` and `https://*/*` |
@@ -85,7 +85,7 @@ no content script. `background.js` catches the failed `sendMessage`, then:
 ```js
 await chrome.scripting.executeScript({
   target: { tabId },
-  files: ['content/content.js'],
+  files: ['common/prefs.js', 'common/ads.js', 'content/content.js'],
 });
 await chrome.tabs.sendMessage(tabId, { type: 'sidesavant:toggle' });
 ```
@@ -112,7 +112,7 @@ the content script and iframe are torn down and rebuilt.
 On show, the host posts `host:shown`; the panel focuses the composer. On hide
 it posts `host:hidden`. The panel's close button and Escape handling send
 `panel:close` to the host. Page-side Escape closes the panel only when it is
-open. After `panel:ready`, the host sends the page context.
+open. The panel requests page context itself on boot (`ensureContext`) and caches it for 2.5 s.
 
 ### Width
 
@@ -128,10 +128,15 @@ origin (`chrome.runtime.getURL('')`); panel-to-host messages use `'*'` because t
 page origin varies and the payload holds no secret. Security does not rely on
 origin checks; it relies on two invariants.
 
-**Per-mount token, host → panel only.** When the content script mounts, it
-generates `crypto.randomUUID()` (fallback: timestamp + random string). The
-token lives in a closure variable and is placed **only in the iframe URL**:
-`panel/panel.html?token=<uuid>&tabId=<id>`. Every host-to-panel message is:
+**Per-mount token.** When the content script mounts, it generates
+`crypto.randomUUID()` (fallback: timestamp + random string). The token lives
+in a closure variable, is placed in the iframe URL
+(`panel/panel.html?token=<uuid>&tabId=<id>`), and is written to a mount record
+in `chrome.storage.local`: `sidesavant:mount:<mountId> = { token, at }`. The
+panel reads that record at boot and refuses to run unless the URL token
+matches. This matters because `panel.html` is web-accessible: a page can frame
+it with a token of its own, but it cannot read the mount record, so its token
+cannot match. Every host-to-panel message is:
 
 ```js
 frame.contentWindow.postMessage(
@@ -171,28 +176,30 @@ Panel → host (`content.js` handles these):
 
 | Type | Purpose |
 | --- | --- |
-| `panel:ready` | Panel booted; host replies with `page:context` |
 | `page:context` | Request fresh page meta + readable text |
 | `page:meta` | Request page meta only (supported by the host; not currently sent by the panel) |
 | `page:ad-candidates` | Collect ad candidates |
-| `page:hide` | Hide candidate ids (`payload.ids`) |
+| `page:hide` | Hide candidate ids (`payload.ids`) for a scan (`payload.scanId`); a stale scan id is refused |
 | `page:undo-hide` | Restore everything this mount hid |
+| `panel:ready` | Panel finished booting; the host flushes a queued automatic prompt |
 | `panel:close` | Ask the host to slide the panel out |
 
 Host → panel (`panel.js` handles these):
 
 | Type | Purpose |
 | --- | --- |
-| `page:context` | `{ meta, text, stats }`; also resolves the pending request |
+| `page:context` | `{ meta, text, stats, hiddenCount }`; also resolves the pending request |
 | `page:meta` | `{ meta }` |
-| `page:ad-candidates` | `{ meta, candidates }` |
-| `page:hide-result` | `{ hidden, undoable }` |
+| `page:ad-candidates` | `{ scanId, meta, candidates }` |
+| `page:hide-result` | `{ hidden, undoable, stale? }` |
 | `page:undo-result` | `{ restored }` |
 | `host:shown` / `host:hidden` | Panel visibility; `host:shown` focuses the composer |
+| `host:auto-prompt` | The picker or legal-page automation asks the panel to submit (or park) a prompt |
 
 The page itself is never a party to this bridge: the host reads and mutates
-the page DOM on the panel's behalf, and the panel's SubQ calls go directly to
-`api.subq.ai` over `fetch`.
+the page DOM on the panel's behalf. The panel's SubQ calls go directly to
+`api.subq.ai` over `fetch`; the content script's on-load automation goes
+through the worker proxy described below.
 
 ## 4. Storage
 
@@ -205,6 +212,11 @@ All keys are namespaced with `sidesavant:`. There is no server-side storage.
 | `sidesavant:apiKey` | `panel/api.js` (`KEY_STORAGE`), used by panel settings and onboarding | SubQ API key string. The only secret. |
 | `sidesavant:panelWidth` | `content/content.js` | Last dragged panel width in px. Global, not per tab. |
 | `sidesavant:attachments:<tabId>` | `panel/panel.js` | Attachment tray for that tab: `{ id, name, type, size, kind, text | dataUrl }[]`. Persisted tray is trimmed to stay under 3 MB (byte estimate). |
+| `sidesavant:autoHideAds`, `sidesavant:autoLegalSummary` | `common/prefs.js` | Opt-in automatic page actions (default false). |
+| `sidesavant:excludedDomains` | `common/prefs.js` | Lowercase bare hosts where automatic actions never run. |
+| `sidesavant:prefsSurveyed` | `common/prefs.js` | The first-run preference survey has been completed. |
+| `sidesavant:mount:<mountId>` | `content/content.js` | `{ token, at }` written before the iframe loads; the panel's boot-time check. Removed with the tab. |
+| `sidesavant:history` | `panel/panel.js` | Archived conversations for the history sheet: `{ id, title, url, domain, messages, createdAt, updatedAt, bytes }[]`, capped at 30 records / ~3 MB. Visible turns only. |
 
 ### `chrome.storage.session` (in memory, cleared when the browser exits)
 
@@ -280,9 +292,10 @@ except to inject `content.js` when it is missing.
   tab, not the page: navigating within a tab keeps the conversation (the page
   context is refreshed when URL, title, or text length changes), while a
   duplicated, restored, or newly opened tab gets a new id and an empty
-  conversation. Nothing cleans up keys for closed tabs; session keys live until
-  the browser exits, and `sidesavant:attachments:<tabId>` in local storage
-  persists indefinitely.
+  conversation. `background.js` removes the per-tab session and attachment
+  keys when a tab closes; fallback mount ids (`m<token>`) used when the
+  background was unreachable are not tied to a tab and can linger until the
+  browser exits.
 - **Ad hiding is in-page and per mount.** Ads are hidden with inline
   `display: none !important`; Undo restores the recorded inline styles from an
   in-memory map, so it only works in the same panel mount. A page re-render can
@@ -292,3 +305,33 @@ except to inject `content.js` when it is missing.
   very long pages are truncated before being sent to the model.
 - **Panel width is global.** `sidesavant:panelWidth` is a single value shared
   by every tab.
+
+## 7. Automation, selection picker, and history
+
+**Page-load automation.** `content/content.js` reads the shared preferences and
+the stored key directly from `chrome.storage.local` (content scripts may use
+`storage` but not `storage.session`). It waits until the page is visible, then:
+
+- collects ad candidates and sends descriptors through `common/ads.js` to the
+  worker (`sidesavant:snap`), because an MV3 content-script `fetch` is bound to
+  the page's CORS origin. The worker imports `panel/api.js` with
+  `importScripts()` and calls `SubQ.snap`. Chosen elements are hidden with the
+  same inline-style records the manual action uses; a short
+  `MutationObserver` window catches late ads.
+- samples up to 7,000 characters of the page for a Snap legalese decision. At
+  0.6 or higher it opens the panel and queues a summary prompt; the panel
+  auto-submits once `panel:ready` arrives.
+
+Every collection has a scan id; `page:hide` refuses a stale one.
+
+**Selection picker.** A second closed-shadow host holds a 27 px S chip placed at
+the end of the current selection. Hover expands it to "Explain this"; the click
+opens the panel and queues `explain this:` plus the selection (20,000 char cap).
+The panel adds page context and submits when idle, or appends to the composer
+when busy.
+
+**History.** `panel/panel.js` archives visible turns in
+`sidesavant:history` (local, 30 records / ~3 MB) and writes the conversation id
+into the per-tab session record. The history sheet recalls a record into the
+panel; hidden context is dropped and rebuilt on the next send. The current
+conversation can also be replaced with a new one from the same sheet.

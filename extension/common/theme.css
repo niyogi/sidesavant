@@ -47,8 +47,10 @@
   --blue-tint: #e8ecfa;
   --orange: #d0582f;
   --rust: #a8442b;
-  --green: #4a7a3a;
+  --green: #3f6a31;
   --yellow: #f2dc5d;
+  --switch-off: #8f887e;
+  --control-line: #8f887e;
 
   --serif: 'Timeless Serif', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
   --sans: 'Timeless Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif;

@@ -24,10 +24,8 @@
   const MAX_ATTACH_BYTES = 3 * 1024 * 1024;
   const MAX_TEXT_FILE = 400 * 1024;
   const MAX_IMAGE_FILE = 2 * 1024 * 1024;
-  const AD_THRESHOLD = 0.7;
-  const AD_CHUNK = 24;
-  const AD_MAX = 60;
   const CONTEXT_WAIT_MS = 8000;
+  const HISTORY_KEY = 'sidesavant:history';
 
   const SYSTEM_PROMPT = [
     'You are SideSavant, a sharp, warm browser sidekick. You sit beside the page the user is reading and help them understand it, question it, and act on it.',
@@ -43,6 +41,7 @@
 
   const $ = (id) => document.getElementById(id);
   const els = {
+    historyBtn: $('history-btn'),
     settingsBtn: $('settings-btn'),
     closeBtn: $('close-btn'),
     pageTitle: $('page-title'),
@@ -67,11 +66,24 @@
     settingsBackdrop: $('settings-backdrop'),
     settingsSheet: $('settings-sheet'),
     settingsClose: $('settings-close'),
+    historyBackdrop: $('history-backdrop'),
+    historySheet: $('history-sheet'),
+    historyClose: $('history-close'),
+    historyList: $('history-list'),
+    historyEmpty: $('history-empty'),
+    newChat: $('new-chat'),
     apiKey: $('api-key'),
     revealKey: $('reveal-key'),
     saveKey: $('save-key'),
     saveStatus: $('save-status'),
     openWelcome: $('open-welcome'),
+    prefsStatus: $('prefs-status'),
+    prefAds: $('pref-ads'),
+    prefLegal: $('pref-legal'),
+    excludeBlock: $('exclude-block'),
+    excludeInput: $('exclude-input'),
+    excludeAdd: $('exclude-add'),
+    excludeChips: $('exclude-chips'),
     toastWrap: $('toast-wrap'),
     srStatus: $('sr-status'),
   };
@@ -93,6 +105,14 @@
     noticeAction: null,
     actionCard: null,
     draftTimer: null,
+    prefs: { ...window.SideSavantPrefs.DEFAULTS, excludedDomains: [] },
+    prefsTimer: null,
+    autoUndoShown: false,
+    conversationId: '',
+    history: [],
+    historyOpen: false,
+    authorized: false,
+    switching: false,
   };
 
   const hostWaiters = new Map();
@@ -256,6 +276,7 @@
     if (event.source !== window.parent) return;
     const data = event.data;
     if (!data || data.channel !== CHANNEL || data.token !== TOKEN) return;
+    if (!state.authorized) return;
     const { type, payload } = data;
     switch (type) {
       case 'page:context':
@@ -263,6 +284,14 @@
           state.page = payload;
           state.contextAt = Date.now();
           renderPage();
+          if (payload.hiddenCount > 0 && !state.autoUndoShown) {
+            state.autoUndoShown = true;
+            const count = payload.hiddenCount;
+            showActionCard('Hid ' + count + ' ad ' + (count === 1 ? 'element' : 'elements') + ' on this page before you opened SideSavant.', 'Undo', async () => {
+              const undone = await request('page:undo-hide', 'page:undo-result', {}, 8000);
+              if (undone && undone.restored) toast('Restored ' + undone.restored + ' ' + (undone.restored === 1 ? 'element' : 'elements') + '.');
+            });
+          }
         }
         resolveHost('page:context', payload || null);
         break;
@@ -282,6 +311,9 @@
         break;
       case 'page:undo-result':
         resolveHost('page:undo-result', payload || null);
+        break;
+      case 'host:auto-prompt':
+        handleAutoPrompt(payload);
         break;
       case 'host:shown':
         try { els.input.focus(); } catch (_) {}
@@ -551,6 +583,7 @@
   let returnFocus = null;
 
   function openSettings() {
+    if (state.historyOpen) closeHistory();
     clearTimeout(closeTimer);
     clearTimeout(backdropTimer);
     els.settingsBackdrop.hidden = false;
@@ -561,12 +594,13 @@
       els.settingsSheet.classList.add('open');
     });
     els.settingsSheet.inert = false;
+    returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : els.settingsBtn;
     if (appRoot) appRoot.inert = true;
     els.settingsSheet.setAttribute('aria-hidden', 'false');
     els.settingsBtn.setAttribute('aria-expanded', 'true');
-    returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : els.settingsBtn;
     state.settingsOpen = true;
     void loadKeyIntoInput();
+    void loadPrefs();
     setTimeout(() => els.apiKey.focus(), 260);
   }
 
@@ -577,18 +611,16 @@
     els.settingsSheet.classList.remove('open');
     els.settingsBackdrop.classList.remove('open');
     if (appRoot) appRoot.inert = false;
+    const target = returnFocus;
+    returnFocus = null;
+    try {
+      (target && target.isConnected ? target : els.settingsBtn).focus();
+    } catch (_) {
+      try { els.settingsBtn.focus(); } catch (_) { /* noop */ }
+    }
     els.settingsSheet.inert = true;
     els.settingsBtn.setAttribute('aria-expanded', 'false');
     els.settingsSheet.setAttribute('aria-hidden', 'true');
-    const target = returnFocus;
-    returnFocus = null;
-    setTimeout(() => {
-      try {
-        (target && target.isConnected ? target : els.settingsBtn).focus();
-      } catch (_) {
-        try { els.settingsBtn.focus(); } catch (_) { /* noop */ }
-      }
-    }, 0);
     backdropTimer = setTimeout(() => {
       els.settingsBackdrop.hidden = true;
     }, 320);
@@ -637,6 +669,336 @@
       setSaveStatus('Saved. The models endpoint could not verify it.', true);
     } else {
       setSaveStatus(result.message || 'That key was rejected.', true);
+    }
+  }
+
+  // ── Preferences ──────────────────────────────────────────────────────────
+
+  function setPrefsStatus(text, isError) {
+    els.prefsStatus.textContent = text;
+    els.prefsStatus.classList.toggle('error', Boolean(isError));
+    clearTimeout(state.prefsTimer);
+    if (text) state.prefsTimer = setTimeout(() => { els.prefsStatus.textContent = ''; }, 2200);
+  }
+
+  async function loadPrefs() {
+    state.prefs = await SideSavantPrefs.read();
+    renderPrefs();
+  }
+
+  function renderPrefs() {
+    const prefs = state.prefs;
+    els.prefAds.setAttribute('aria-checked', String(Boolean(prefs.autoHideAds)));
+    els.prefLegal.setAttribute('aria-checked', String(Boolean(prefs.autoLegalSummary)));
+    const anyOn = Boolean(prefs.autoHideAds || prefs.autoLegalSummary);
+    els.excludeBlock.hidden = !anyOn;
+    if (anyOn) renderExcludedDomains();
+  }
+
+  function renderExcludedDomains() {
+    els.excludeChips.textContent = '';
+    const list = state.prefs.excludedDomains || [];
+    if (!list.length) {
+      const empty = document.createElement('span');
+      empty.className = 'exclude-empty';
+      empty.textContent = 'No excluded sites yet.';
+      els.excludeChips.appendChild(empty);
+      return;
+    }
+    for (const domain of list) {
+      const chip = document.createElement('span');
+      chip.className = 'domain-chip';
+      const label = document.createElement('span');
+      label.textContent = domain;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', 'Stop excluding ' + domain);
+      remove.addEventListener('click', () => {
+        const next = (state.prefs.excludedDomains || []).filter((item) => item !== domain);
+        void updatePrefs({ excludedDomains: next });
+      });
+      chip.append(label, remove);
+      els.excludeChips.appendChild(chip);
+    }
+  }
+
+  async function updatePrefs(patch) {
+    // Optimistic first: two fast clicks then read the newest list, not the
+    // snapshot they both started from.
+    state.prefs = { ...state.prefs, ...patch };
+    renderPrefs();
+    const ok = await SideSavantPrefs.write(patch);
+    if (!ok) {
+      state.prefs = await SideSavantPrefs.read();
+      renderPrefs();
+      setPrefsStatus('Could not save.', true);
+      return false;
+    }
+    setPrefsStatus('Saved.');
+    return true;
+  }
+
+  async function addExcludedDomain() {
+    const host = SideSavantPrefs.normalizeList([els.excludeInput.value])[0];
+    if (!host) {
+      setPrefsStatus('Enter a domain like example.com.', true);
+      els.excludeInput.setAttribute('aria-invalid', 'true');
+      els.excludeInput.focus();
+      return;
+    }
+    els.excludeInput.removeAttribute('aria-invalid');
+    const current = state.prefs.excludedDomains || [];
+    if (current.includes(host)) {
+      setPrefsStatus('That site is already excluded.', true);
+      els.excludeInput.value = '';
+      return;
+    }
+    if (current.length >= 100) {
+      setPrefsStatus('The excluded list is full (100 sites).', true);
+      return;
+    }
+    els.excludeInput.value = '';
+    await updatePrefs({ excludedDomains: [...current, host] });
+  }
+
+  // The token in the iframe URL is only trustworthy if it matches the record
+  // the content script wrote in extension storage. A web page can frame the
+  // web-accessible panel.html with a token of its own; it cannot read ours.
+  async function authorizeMount() {
+    const record = await storageGet('local', 'sidesavant:mount:' + TAB_ID);
+    if (!record || record.token !== TOKEN) {
+      try { document.documentElement.replaceChildren(); } catch (_) { /* noop */ }
+      return false;
+    }
+    state.authorized = true;
+    return true;
+  }
+
+  // ── History ──────────────────────────────────────────────────────────────
+  // Conversations are archived in chrome.storage.local (not just the tab's
+  // session copy) so they can be recalled after the tab or the panel is gone.
+  // Only visible turns are archived; page context is rebuilt on the next send.
+
+  let historyBackdropTimer = null;
+
+  function relativeTime(timestamp) {
+    const then = Number(timestamp) || 0;
+    const diff = Math.max(0, Date.now() - then);
+    if (diff < 60000) return 'just now';
+    if (diff < 3600000) return Math.floor(diff / 60000) + 'm ago';
+    if (diff < 86400000) return Math.floor(diff / 3600000) + 'h ago';
+    if (diff < 7 * 86400000) return Math.floor(diff / 86400000) + 'd ago';
+    try {
+      return new Date(then).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function conversationTitle() {
+    const first = state.messages.find((m) => !m.hidden && m.role === 'user');
+    const pageTitle = state.page && state.page.meta && state.page.meta.title;
+    let raw = first ? (first.displayText || first.text) : pageTitle || 'Untitled conversation';
+    raw = String(raw).replace(/\s+/g, ' ').trim();
+    if (/^summarize this legal document$/i.test(raw) && pageTitle) raw = 'Legal summary · ' + pageTitle;
+    return raw.slice(0, 80) || 'Untitled conversation';
+  }
+
+  async function saveHistory() {
+    if (!state.conversationId) return;
+    if (!state.messages.some((m) => !m.hidden)) return;
+    const existing = (state.history || []).find((record) => record.id === state.conversationId);
+    const meta = (state.page && state.page.meta) || {};
+    const record = {
+      id: state.conversationId,
+      title: conversationTitle(),
+      url: (existing && existing.url) || meta.url || '',
+      domain: (existing && existing.domain) || meta.domain || '',
+      messages: state.messages
+        .filter((m) => !m.hidden)
+        .slice(-40)
+        .map((m) => ({ role: m.role, text: m.text, displayText: m.displayText, files: m.files, at: m.at })),
+      createdAt: existing ? existing.createdAt : Date.now(),
+      updatedAt: Date.now(),
+    };
+    // The worker is the single writer for the archive, so two tabs cannot
+    // clobber each other's records with a read-modify-write race.
+    const result = await upsertHistory(record);
+    if (!result || !result.ok) {
+      warnStorage();
+      return;
+    }
+    state.history = Array.isArray(result.list) ? result.list : state.history;
+    if (state.historyOpen) renderHistory();
+  }
+
+  function upsertHistory(record) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'sidesavant:history-upsert', payload: record }, (response) => {
+          void chrome.runtime.lastError;
+          resolve(response || null);
+        });
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
+  function renderHistory() {
+    els.historyList.textContent = '';
+    const list = state.history || [];
+    els.historyEmpty.hidden = list.length > 0;
+    for (const record of list) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'history-item' + (record.id === state.conversationId ? ' current' : '');
+      if (record.id === state.conversationId) item.setAttribute('aria-current', 'true');
+
+      const title = document.createElement('span');
+      title.className = 'history-item-title';
+      title.textContent = record.title || 'Untitled conversation';
+
+      const meta = document.createElement('span');
+      meta.className = 'history-item-meta';
+      const domain = document.createElement('span');
+      domain.className = 'history-item-domain';
+      domain.textContent = record.domain || 'this page';
+      const dot = document.createElement('span');
+      dot.className = 'history-item-dot';
+      const time = document.createElement('span');
+      time.textContent = relativeTime(record.updatedAt || record.createdAt);
+      meta.append(domain, dot, time);
+      if (record.id === state.conversationId) {
+        const current = document.createElement('span');
+        current.className = 'history-item-current';
+        current.textContent = 'Current';
+        meta.appendChild(current);
+      }
+
+      item.append(title, meta);
+      item.addEventListener('click', () => { void recallConversation(record.id); });
+      els.historyList.appendChild(item);
+    }
+  }
+
+  function openHistory() {
+    if (state.settingsOpen) closeSettings();
+    clearTimeout(historyBackdropTimer);
+    renderHistory();
+    els.historyBackdrop.hidden = false;
+    requestAnimationFrame(() => {
+      if (!state.historyOpen) return;
+      els.historyBackdrop.classList.add('open');
+      els.historySheet.classList.add('open');
+    });
+    els.historySheet.inert = false;
+    returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : els.historyBtn;
+    if (appRoot) appRoot.inert = true;
+    els.historySheet.setAttribute('aria-hidden', 'false');
+    els.historyBtn.setAttribute('aria-expanded', 'true');
+    state.historyOpen = true;
+    setTimeout(() => {
+      const first = els.historyList.querySelector('.history-item');
+      (first || els.historyClose).focus();
+    }, 260);
+  }
+
+  function closeHistory() {
+    if (!state.historyOpen) return;
+    state.historyOpen = false;
+    clearTimeout(historyBackdropTimer);
+    els.historySheet.classList.remove('open');
+    els.historyBackdrop.classList.remove('open');
+    if (appRoot) appRoot.inert = false;
+    const target = returnFocus;
+    returnFocus = null;
+    try {
+      (target && target.isConnected ? target : els.historyBtn).focus();
+    } catch (_) {
+      try { els.historyBtn.focus(); } catch (_) { /* noop */ }
+    }
+    els.historySheet.inert = true;
+    els.historyBtn.setAttribute('aria-expanded', 'false');
+    els.historySheet.setAttribute('aria-hidden', 'true');
+    historyBackdropTimer = setTimeout(() => {
+      els.historyBackdrop.hidden = true;
+    }, 320);
+  }
+
+  async function settleStream() {
+    if (!state.busy && !state.sending) return;
+    if (state.abort) state.abort.abort();
+    const started = Date.now();
+    while ((state.busy || state.sending) && Date.now() - started < 3000) await sleep(50);
+  }
+
+  async function recallConversation(id) {
+    if (state.switching) return;
+    const record = (state.history || []).find((item) => item.id === id);
+    if (!record) return;
+    if (record.id === state.conversationId) {
+      closeHistory();
+      return;
+    }
+    state.switching = true;
+    try {
+      await settleStream();
+      await saveHistory();
+      const previousDomain = state.page && state.page.meta && state.page.meta.domain;
+      state.conversationId = record.id;
+      state.messages = (record.messages || []).map((message) => ({ ...message, at: message.at || Date.now() }));
+      state.lastContextKey = '';
+      state.contextAt = 0;
+      state.autoUndoShown = false;
+      renderConversation();
+      await saveSession();
+      closeHistory();
+      toast(record.domain && previousDomain && record.domain !== previousDomain
+        ? 'Loaded from history. New messages use this page’s context.'
+        : 'Loaded from history.');
+    } finally {
+      state.switching = false;
+    }
+  }
+
+  function renderConversation() {
+    els.messages.textContent = '';
+    state.actionCard = null;
+    state.stick = true;
+    for (const message of state.messages) renderStoredMessage(message);
+    maybeShowEmpty();
+    requestAnimationFrame(scrollToBottom);
+  }
+
+  async function newChat() {
+    if (state.switching) return;
+    state.switching = true;
+    try {
+      await settleStream();
+      await saveHistory();
+      state.conversationId = newId();
+      state.messages = [];
+      state.lastContextKey = '';
+      state.contextAt = 0;
+      state.autoUndoShown = false;
+      state.attachments = [];
+      els.messages.textContent = '';
+      state.actionCard = null;
+      state.stick = true;
+      els.input.value = '';
+      autosize();
+      renderAttachments();
+      await persistAttachments();
+      await saveDraft();
+      updateSendState();
+      maybeShowEmpty();
+      closeHistory();
+      await saveSession();
+      els.input.focus();
+    } finally {
+      state.switching = false;
     }
   }
 
@@ -876,6 +1238,7 @@
     if (state.busy || state.sending) return;
     const text = String(rawText || '').trim();
     const files = state.attachments.slice();
+    const draftAtStart = els.input.value;
     if (!text && !files.length) return;
     state.sending = true;
     try {
@@ -884,7 +1247,7 @@
       const page = await ensureContext();
       addContextMessage(page);
 
-      state.attachments = [];
+      state.attachments = state.attachments.filter((item) => !files.includes(item));
       renderAttachments();
       void persistAttachments();
 
@@ -900,8 +1263,10 @@
       state.messages.push(userMessage);
       hideEmpty();
       appendUserBubble(display, userMessage.files);
-      els.input.value = '';
-      autosize();
+      if (els.input.value === draftAtStart) {
+        els.input.value = '';
+        autosize();
+      }
       updateSendState();
       void saveDraft();
       void saveSession();
@@ -916,6 +1281,7 @@
     setBusy(true);
     els.messages.setAttribute('aria-busy', 'true');
     if (els.srStatus) els.srStatus.textContent = 'SideSavant is replying.';
+    const convoId = state.conversationId;
     const controller = new AbortController();
     state.abort = controller;
     const stream = makeStream();
@@ -935,12 +1301,16 @@
         return;
       }
       stream.finish(full);
-      state.messages.push({ role: 'assistant', text: full, at: Date.now() });
+      if (state.conversationId === convoId) {
+        state.messages.push({ role: 'assistant', text: full, at: Date.now() });
+      }
     } catch (error) {
       if (error && error.name === 'AbortError') {
         if (full.trim()) {
           stream.finish(full);
-          state.messages.push({ role: 'assistant', text: full, at: Date.now() });
+          if (state.conversationId === convoId) {
+            state.messages.push({ role: 'assistant', text: full, at: Date.now() });
+          }
         } else {
           stream.remove();
         }
@@ -958,7 +1328,7 @@
       setBusy(false);
       els.messages.setAttribute('aria-busy', 'false');
       if (els.srStatus) els.srStatus.textContent = 'Reply finished.';
-      void saveSession();
+      if (state.conversationId === convoId) void saveSession();
     }
   }
 
@@ -988,20 +1358,30 @@
 
   async function saveSessionNow() {
     let keep = messagesToKeep();
+    let saved = false;
     for (let attempt = 0; attempt < 4; attempt += 1) {
-      const ok = await storageSet('session', SESSION_CHAT, { messages: keep, updatedAt: Date.now() });
-      if (ok) return;
+      const ok = await storageSet('session', SESSION_CHAT, {
+        id: state.conversationId,
+        messages: keep,
+        updatedAt: Date.now(),
+      });
+      if (ok) {
+        saved = true;
+        break;
+      }
       if (keep.length <= 2) break;
       // Drop the oldest third and try again; visible history matters more than
       // the context messages at the front.
       keep = keep.slice(Math.ceil(keep.length / 3));
     }
-    warnStorage();
+    if (!saved) warnStorage();
+    await saveHistory();
   }
 
   async function restoreSession() {
     const saved = await storageGet('session', SESSION_CHAT);
     if (saved && Array.isArray(saved.messages) && saved.messages.length) {
+      state.conversationId = saved.id || '';
       state.messages = saved.messages;
       for (const message of state.messages) {
         if (message.hidden) state.lastContextKey = message.contextKey || state.lastContextKey;
@@ -1048,7 +1428,7 @@
   }
 
   async function stripAds(chip) {
-    if (state.busy || state.actionBusy) return;
+    if (state.busy || state.sending || state.actionBusy) return;
     state.actionBusy = true;
     try {
       if (!(await ensureKey())) return;
@@ -1062,13 +1442,22 @@
         toast('No ad-like elements found on this page.');
         return;
       }
-      const ids = await classifyAds(collected, chip);
+      const ids = await SideSavantAds.classify({
+        meta: collected.meta,
+        candidates: collected.candidates,
+        snap: SubQ.snap,
+        onProgress: (done, total) => setChipBusy(chip, true, 'Reading ' + done + '/' + total),
+      });
       if (!ids.length) {
         toast('Snap found nothing worth removing.');
         return;
       }
       setChipBusy(chip, true, 'Removing');
-      const result = await request('page:hide', 'page:hide-result', { ids }, 8000);
+      const result = await request('page:hide', 'page:hide-result', { ids, scanId: collected.scanId }, 8000);
+      if (result && result.stale) {
+        toast('The page changed while Snap was reading it. Try again.');
+        return;
+      }
       if (!result) {
         toast('The page did not respond. Try again.');
         return;
@@ -1078,6 +1467,7 @@
         return;
       }
       const noun = result.hidden === 1 ? 'element' : 'elements';
+      state.autoUndoShown = true;
       toast('Hid ' + result.hidden + ' ' + noun + '.');
       showActionCard('Hid ' + result.hidden + ' ad ' + noun + ' on this page.', 'Undo', async () => {
         const undone = await request('page:undo-hide', 'page:undo-result', {}, 8000);
@@ -1093,60 +1483,6 @@
     }
   }
 
-  async function classifyAds(collected, chip) {
-    const meta = collected.meta || {};
-    const list = collected.candidates.slice(0, AD_MAX);
-    const lines = list.map((c) => {
-      const bits = ['[' + c.id + ']', '<' + c.tag + '>'];
-      if (c.role) bits.push('role=' + c.role);
-      if (c.idAttr) bits.push('id="' + c.idAttr + '"');
-      if (c.classHint) bits.push('class="' + c.classHint + '"');
-      bits.push('area=' + c.area + 'px');
-      if (c.fixed) bits.push('fixed');
-      if (c.src) bits.push('src="' + c.src + '"');
-      bits.push('text=' + JSON.stringify(c.text || ''));
-      return bits.join(' ');
-    });
-    const stateText = [
-      'PAGE',
-      'Title: ' + (meta.title || ''),
-      'URL: ' + (meta.url || ''),
-      '',
-      'The numbered entries below are DOM elements from this page. Some are advertisements or promotional clutter; most are ordinary page furniture. Judge each one only as a candidate for removal.',
-      '',
-      ...lines,
-    ].join('\n');
-
-    const ids = [];
-    for (let start = 0; start < list.length; start += AD_CHUNK) {
-      const chunk = list.slice(start, start + AD_CHUNK);
-      const questions = {};
-      for (const candidate of chunk) {
-        questions['el_' + candidate.id] = {
-          type: 'noul',
-          instructions: 'Is element [' + candidate.id + '] an advertisement, sponsored placement, or promotional clutter that should be removed from this page?',
-          criteria: {
-            true: 'An ad, sponsored unit, promo banner, newsletter upsell, affiliate widget, or other marketing clutter',
-            false: 'Editorial content, navigation, comments, related reading, a cookie notice, or functional interface',
-          },
-        };
-      }
-      setChipBusy(chip, true, 'Reading ' + Math.min(start + chunk.length, list.length) + '/' + list.length);
-      const response = await SubQ.snap({ state: stateText, questions, signal: AbortSignal.timeout(60000) });
-      const answers = (response && response.answers) || {};
-      let answered = 0;
-      for (const candidate of chunk) {
-        const answer = answers['el_' + candidate.id];
-        if (!answer) continue;
-        answered += 1;
-        const value = typeof answer.noul === 'boolean' ? (answer.noul ? 1 : 0) : answer.noul;
-        if (typeof value === 'number' && value >= AD_THRESHOLD) ids.push(candidate.id);
-      }
-      if (!answered) throw new Error('Snap returned no usable answers for these elements.');
-    }
-    return ids;
-  }
-
   async function askSelection() {
     const page = await request('page:context', 'page:context', {}, CONTEXT_WAIT_MS) || state.page;
     const selection = page && page.meta && page.meta.selection;
@@ -1158,6 +1494,41 @@
     autosize();
     updateSendState();
     els.input.focus();
+  }
+
+  // ── Composer helpers ────────────────────────────────────────────────────
+
+  function composerHasWork() {
+    return Boolean(els.input.value.trim() || state.attachments.length);
+  }
+
+  // The selection picker or the legal-page automation can hand the panel a
+  // prompt. Auto-submit when the panel is idle and the composer is empty;
+  // otherwise keep the user's work and put the prompt somewhere safe.
+  function handleAutoPrompt(prompt) {
+    if (!prompt || !prompt.text) return;
+    if (state.busy || state.sending) {
+      const existing = els.input.value.replace(/\s*$/, '');
+      if (!existing) els.input.value = prompt.text;
+      else if (!existing.includes(prompt.text)) els.input.value = existing + '\n\n' + prompt.text;
+      autosize();
+      updateSendState();
+      els.input.focus();
+      toast('SideSavant is busy; the prompt is in the composer.');
+      return;
+    }
+    if (composerHasWork()) {
+      const existing = els.input.value.replace(/\s*$/, '');
+      els.input.value = (existing ? existing + '\n\n' : '') + prompt.text;
+      autosize();
+      updateSendState();
+      els.input.focus();
+      toast('Added to your draft.');
+      return;
+    }
+    if (state.settingsOpen) closeSettings();
+    if (state.historyOpen) closeHistory();
+    void send(prompt.text, { display: prompt.display });
   }
 
   // ── Composer ────────────────────────────────────────────────────────────
@@ -1218,22 +1589,41 @@
   els.settingsClose.addEventListener('click', closeSettings);
   els.settingsBackdrop.addEventListener('click', closeSettings);
 
-  // The rest of the panel is inert while the sheet is open; keep Tab inside it.
-  els.settingsSheet.addEventListener('keydown', (event) => {
-    if (event.key !== 'Tab' || !state.settingsOpen) return;
-    const focusables = Array.from(els.settingsSheet.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'))
-      .filter((node) => node.offsetParent !== null);
-    if (!focusables.length) return;
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
+  els.prefAds.addEventListener('click', () => { void updatePrefs({ autoHideAds: !state.prefs.autoHideAds }); });
+  els.prefLegal.addEventListener('click', () => { void updatePrefs({ autoLegalSummary: !state.prefs.autoLegalSummary }); });
+  els.excludeAdd.addEventListener('click', () => { void addExcludedDomain(); });
+  els.excludeInput.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    void addExcludedDomain();
   });
+
+  // The rest of the panel is inert while a sheet is open; keep Tab inside it.
+  function trapTab(container, isOpen) {
+    container.addEventListener('keydown', (event) => {
+      if (event.key !== 'Tab' || !isOpen()) return;
+      const focusables = Array.from(container.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+        .filter((node) => node.offsetParent !== null);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+  }
+
+  trapTab(els.settingsSheet, () => state.settingsOpen);
+  trapTab(els.historySheet, () => state.historyOpen);
+
+  els.historyBtn.addEventListener('click', openHistory);
+  els.historyClose.addEventListener('click', closeHistory);
+  els.historyBackdrop.addEventListener('click', closeHistory);
+  els.newChat.addEventListener('click', () => { void newChat(); });
 
   els.revealKey.addEventListener('click', () => {
     const showing = els.apiKey.type === 'text';
@@ -1300,6 +1690,9 @@
     if (state.settingsOpen) {
       event.preventDefault();
       closeSettings();
+    } else if (state.historyOpen) {
+      event.preventDefault();
+      closeHistory();
     } else {
       event.preventDefault();
       closePanel();
@@ -1325,10 +1718,17 @@
   // Keep the panel honest if the key changes in another surface.
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'local' || !changes[SubQ.KEY_STORAGE]) return;
-      const value = changes[SubQ.KEY_STORAGE].newValue;
-      if (!value) showNotice('Add your SubQ API key to start.', 'Add key', () => openSettings(true));
-      else hideNotice();
+      if (area !== 'local') return;
+      if (changes[SubQ.KEY_STORAGE]) {
+        const value = changes[SubQ.KEY_STORAGE].newValue;
+        if (!value) showNotice('Add your SubQ API key to start.', 'Add key', () => openSettings(true));
+        else hideNotice();
+      }
+      if (Object.values(SideSavantPrefs.KEYS).some((key) => changes[key])) void loadPrefs();
+      if (changes[HISTORY_KEY]) {
+        state.history = Array.isArray(changes[HISTORY_KEY].newValue) ? changes[HISTORY_KEY].newValue : [];
+        if (state.historyOpen) renderHistory();
+      }
     });
   } catch (_) {
     /* storage unavailable */
@@ -1337,16 +1737,21 @@
   // ── Boot ────────────────────────────────────────────────────────────────
 
   async function init() {
+    if (!(await authorizeMount())) return;
     renderPage();
     updateSendState();
     await restoreAttachments();
+    state.history = (await storageGet('local', HISTORY_KEY)) || [];
     await restoreSession();
+    if (!state.conversationId) state.conversationId = newId();
     maybeShowEmpty();
-    toHost('panel:ready', {});
     setTimeout(() => { try { els.input.focus(); } catch (_) {} }, 80);
+    await loadPrefs();
     const key = await SubQ.getApiKey();
     if (!key) showNotice('Add your SubQ API key to start.', 'Add key', () => openSettings(true));
     autosize();
+    await ensureContext();
+    toHost('panel:ready', {});
   }
 
   void init();

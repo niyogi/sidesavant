@@ -15,6 +15,13 @@
         <span class="brand-name">Side<em>Savant</em></span>
       </div>
       <div class="topbar-actions">
+        <button class="icon-btn" id="history-btn" type="button" title="History" aria-label="Chat history" aria-haspopup="dialog" aria-controls="history-sheet" aria-expanded="false">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2.6 8a5.4 5.4 0 105.4-5.4c-1.7 0-3.2.8-4.2 2"/>
+            <path d="M2.2 2.4v2.7h2.7"/>
+            <path d="M8 5.2V8l2.1 1.3"/>
+          </svg>
+        </button>
         <button class="icon-btn" id="settings-btn" type="button" title="Settings" aria-label="Settings" aria-haspopup="dialog" aria-controls="settings-sheet" aria-expanded="false">
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
             <path d="M2.5 5h11M2.5 11h11"/>
@@ -149,6 +156,40 @@
 
       <div class="rule"></div>
 
+      <div class="prefs-block">
+        <div class="prefs-head">
+          <span class="field-label">Page behavior</span>
+          <span class="prefs-status" id="prefs-status" role="status"></span>
+        </div>
+
+        <div class="toggle-row">
+          <span class="toggle-copy">
+            <span class="toggle-title" id="pref-ads-title">Hide ads automatically</span>
+            <span class="toggle-sub" id="pref-ads-sub">Runs as pages load, except on sites you exclude. Snap hides the clutter.</span>
+          </span>
+          <button class="switch" id="pref-ads" type="button" role="switch" aria-checked="false" aria-labelledby="pref-ads-title" aria-describedby="pref-ads-sub"><span class="switch-knob"></span></button>
+        </div>
+
+        <div class="toggle-row">
+          <span class="toggle-copy">
+            <span class="toggle-title" id="pref-legal-title">Translate legalese</span>
+            <span class="toggle-sub" id="pref-legal-sub">On legal-looking pages, opens the panel and asks for a plain-English summary.</span>
+          </span>
+          <button class="switch" id="pref-legal" type="button" role="switch" aria-checked="false" aria-labelledby="pref-legal-title" aria-describedby="pref-legal-sub"><span class="switch-knob"></span></button>
+        </div>
+
+        <div class="exclude-block" id="exclude-block" hidden>
+          <label class="exclude-label" for="exclude-input">Excluded sites</label>
+          <div class="exclude-row">
+            <input class="text-input exclude-input" id="exclude-input" type="text" placeholder="example.com" autocomplete="off" spellcheck="false" aria-describedby="prefs-status">
+            <button class="ghost-btn" id="exclude-add" type="button">Add</button>
+          </div>
+          <div class="exclude-chips" id="exclude-chips"></div>
+        </div>
+      </div>
+
+      <div class="rule"></div>
+
       <div class="model-block">
         <div class="model-row"><span>Conversation</span><span class="model-name">SubQ Savant <span class="model-version">1.4</span></span></div>
         <div class="model-row"><span>Quick actions</span><span class="model-name">SubQ Snap <span class="model-version">1.3</span></span></div>
@@ -167,11 +208,34 @@
     </div>
   </section>
 
+  <div class="sheet-backdrop" id="history-backdrop" hidden></div>
+  <section class="sheet" id="history-sheet" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="history-title" inert>
+    <header class="sheet-head">
+      <h2 class="sheet-title" id="history-title">History</h2>
+      <button class="icon-btn" id="history-close" type="button" aria-label="Close history">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body history-body">
+      <div class="history-list" id="history-list" role="group" aria-label="Past conversations"></div>
+      <div class="history-empty" id="history-empty" hidden>
+        <p class="history-empty-title">No past chats yet.</p>
+        <p class="history-empty-sub">Conversations you have in this browser will collect here, ready to pick back up.</p>
+      </div>
+      <div class="history-foot">
+        <button class="primary-btn" id="new-chat" type="button">New chat</button>
+        <span class="history-note">Saved locally in this browser.</span>
+      </div>
+    </div>
+  </section>
+
   <div class="toast-wrap" id="toast-wrap" aria-live="polite"></div>
 
   <script src="vendor/marked.min.js"></script>
   <script src="vendor/purify.min.js"></script>
   <script src="api.js"></script>
+  <script src="../common/prefs.js"></script>
+  <script src="../common/ads.js"></script>
   <script src="panel.js"></script>
 </body>
 </html>
