@@ -155,6 +155,7 @@
     stackTabs: [],
     stackReading: false,
     stackFailed: [],
+    stackReloaded: false,
     harvest: null,
     harvestOpen: false,
     contextOpen: false,
@@ -2163,48 +2164,97 @@
       const reply = await readTab(tab.tabId, 1);
       if (reply && reply.ok && reply.meta) {
         tab.available = true;
+        tab.error = '';
         tab.title = reply.meta.title || tab.title;
         tab.url = reply.meta.url || '';
         tab.domain = reply.meta.domain || '';
       } else {
         tab.available = false;
+        tab.error = (reply && reply.error) || 'no-reply';
       }
       renderStackTabs();
     });
-    els.stackNote.textContent = '';
+    const failed = state.stackTabs.filter((tab) => tab.available === false);
+    if (failed.length) showGrantNote(failed);
+    else els.stackNote.textContent = '';
   }
 
-  function showGrantNote(failed) {
+  function stackNote(text, actionLabel, action) {
     els.stackNote.textContent = '';
-    const text = document.createElement('span');
-    text.textContent = failed.length + (failed.length === 1 ? ' tab needs' : ' tabs need') + ' access. ';
+    const span = document.createElement('span');
+    span.textContent = text;
+    els.stackNote.append(span);
+    if (!actionLabel || !action) return;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'ghost-btn';
-    button.textContent = 'Allow access';
-    button.style.cssText = 'height:24px;padding:0 8px;font-size:10px;';
-    button.addEventListener('click', () => { void grantAndRetry(failed); });
-    els.stackNote.append(text, button);
+    button.textContent = actionLabel;
+    button.style.cssText = 'height:24px;padding:0 8px;font-size:10px;margin-left:6px;';
+    button.addEventListener('click', () => { void action(); });
+    els.stackNote.append(button);
+  }
+
+  // Not every failure is a permission problem: a tab opened before the
+  // extension loaded has no content script at all, and a chrome:// tab can
+  // never be read. Reloading the tab is the cheap recovery that needs no
+  // permission; loading the script in place is the fallback that keeps the
+  // page's state.
+  function showGrantNote(failed) {
+    const n = failed.length;
+    const text = n + (n === 1 ? ' tab is' : ' tabs are') + ' not readable yet.';
+    if (state.stackReloaded) {
+      stackNote(text, 'Allow access', () => grantAndRetry(failed));
+    } else {
+      stackNote(text, 'Reload tabs', () => reloadTabs(failed));
+    }
+  }
+
+  async function reloadTabs(failed) {
+    const list = Array.isArray(failed) ? failed : [];
+    state.stackReloaded = true;
+    stackNote('Reloading ' + list.length + ' tab' + (list.length === 1 ? '' : 's') + '…');
+    for (const item of list) {
+      try {
+        await chrome.tabs.reload(item.tabId);
+      } catch (_) {
+        /* restricted tab */
+      }
+    }
+    // Wait for each tab to come back with a live content script, without
+    // letting one slow page stall the whole list.
+    await mapLimit(list, 4, async (item) => {
+      for (let i = 0; i < 12; i++) {
+        await sleep(700);
+        const reply = await readTab(item.tabId, 1);
+        if (reply && reply.ok) return;
+      }
+    });
+    await refreshTabList();
   }
 
   async function grantAndRetry(failed) {
+    const list = Array.isArray(failed) ? failed : [];
+    const origins = ['http://*/*', 'https://*/*'];
     let granted = false;
     try {
-      if (!chrome.permissions || typeof chrome.permissions.request !== 'function') {
-        els.stackNote.textContent = 'This browser cannot request site access from the panel.';
+      if (!chrome.permissions || typeof chrome.permissions.contains !== 'function') {
+        stackNote('This browser cannot manage site access from the panel.');
         return;
       }
-      // First thing the click does: Chrome requires the user gesture.
-      granted = await chrome.permissions.request({ origins: ['http://*/*', 'https://*/*'] });
+      granted = await chrome.permissions.contains({ origins });
+      if (!granted) granted = await chrome.permissions.request({ origins });
     } catch (_) {
       granted = false;
     }
     if (!granted) {
-      els.stackNote.textContent = 'Access was not granted. Those tabs stay unreadable.';
+      stackNote('Access was not granted. Those tabs stay unreadable.');
       return;
     }
-    els.stackNote.textContent = 'Access granted. Retrying…';
-    await readTabsForStack(failed.map((item) => item.tabId));
+    stackNote('Loading SideSavant into ' + list.length + ' tab' + (list.length === 1 ? '' : 's') + '…');
+    for (const item of list) {
+      await runtimeSend({ type: 'sidesavant:tab-inject', payload: { tabId: item.tabId } }, CONTEXT_WAIT_MS);
+    }
+    await refreshTabList();
   }
 
   async function readTabsForStack(tabIds) {

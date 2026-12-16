@@ -213,3 +213,14 @@ Fixes the harness found, applied in `content.js` and `panel.js`:
 Not covered by the harness: the optional-permission grant flow (needs a real
 permission prompt), items-mode harvesting (not enabled yet), and a request at the
 full 4M-token ceiling.
+
+### Unreadable tabs
+
+A tab shows as unavailable when its content script is gone: tabs opened before
+the extension was (re)loaded, discarded tabs, or pages that can never be
+scripted (`chrome://`, the Web Store, the PDF viewer, `file://` without file
+access). The picker now offers "Reload tabs" (`chrome.tabs.reload`, no host
+permission needed), waits for each tab to answer again, and falls back to
+"Allow access" (optional host permission, then in-place injection through
+`sidesavant:tab-inject`) when a reload is not enough. Verified by discarding a
+tab with `chrome.tabs.discard` and recovering it through the button.

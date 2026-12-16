@@ -38,10 +38,53 @@ if (UNINSTALL_URL) {
   }
 }
 
+// Chrome's wording decides the recovery the panel offers: a tab with no
+// content script can be loaded once site access is granted, while a forbidden
+// page (chrome://, the Web Store, the PDF viewer) can never be read.
+function classifyTabError(error) {
+  const text = String((error && error.message) || error || '');
+  if (/Receiving end does not exist|Could not establish connection/i.test(text)) return 'no-receiver';
+  if (/Cannot access|extensions gallery|cannot be scripted/i.test(text)) return 'no-access';
+  return 'no-reply';
+}
+
+// The content-script bundle in manifest order, for tabs that were open before
+// the extension (re)loaded and therefore have no receiver.
+const CONTENT_FILES = [
+  'common/prefs.js',
+  'common/ads.js',
+  'common/actions.js',
+  'common/context.js',
+  'common/crawl.js',
+  'content/content.js',
+];
+
+async function injectContent(tabId) {
+  const origins = ['http://*/*', 'https://*/*'];
+  let granted = false;
+  try {
+    granted = await chrome.permissions.contains({ origins });
+  } catch (_) {
+    granted = false;
+  }
+  if (!granted) return { ok: false, tabId, error: 'no-permission' };
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: CONTENT_FILES });
+    return { ok: true, tabId };
+  } catch (error) {
+    return {
+      ok: false,
+      tabId,
+      error: classifyTabError(error),
+      detail: String((error && error.message) || error),
+    };
+  }
+}
+
 // Ask a tab's content script for an extraction. A tab with no content script
 // (chrome://, the Web Store, the PDF viewer, file:// without file access) makes
-// sendMessage reject with a lastError; that is the `no-access` the panel turns
-// into a permission offer. One tab failing never affects another.
+// sendMessage reject with a lastError; the panel turns that into a permission
+// or injection offer. One tab failing never affects another.
 async function collectPage(tabId, maxChars) {
   let reply;
   try {
@@ -49,11 +92,12 @@ async function collectPage(tabId, maxChars) {
       type: 'sidesavant:collect-page',
       payload: { maxChars },
     });
-  } catch (_) {
-    return { ok: false, tabId, error: 'no-access' };
+  } catch (error) {
+    void chrome.runtime.lastError;
+    return { ok: false, tabId, error: classifyTabError(error) };
   }
   if (!reply || typeof reply !== 'object') {
-    return { ok: false, tabId, error: 'no-access' };
+    return { ok: false, tabId, error: 'no-reply' };
   }
   const meta = reply.meta || {};
   return {
@@ -300,7 +344,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const maxChars = Number(payload.maxChars) > 0 ? Number(payload.maxChars) : undefined;
     collectPage(tabId, maxChars)
       .then((result) => sendResponse(result))
-      .catch(() => sendResponse({ ok: false, tabId, error: 'no-access' }));
+      .catch(() => sendResponse({ ok: false, tabId, error: 'no-reply' }));
+    return true;
+  }
+
+  if (message.type === 'sidesavant:tab-inject') {
+    const tabId = Number((message.payload || {}).tabId);
+    if (!Number.isInteger(tabId) || tabId < 0) {
+      sendResponse({ ok: false, tabId: null, error: 'no-access' });
+      return;
+    }
+    injectContent(tabId)
+      .then((result) => sendResponse(result))
+      .catch(() => sendResponse({ ok: false, tabId, error: 'no-reply' }));
     return true;
   }
 
