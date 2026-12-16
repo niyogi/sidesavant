@@ -33,6 +33,9 @@
   const STACK_TABS_TTL = 5 * 60 * 1000;
   const HISTORY_KEY = 'sidesavant:history';
   const BUDGET_KEY = 'sidesavant:contextBudget';
+  // Harvest runs live in their own tab; the run record is keyed by that tab id.
+  const CATALOG_KEY = 'sidesavant:catalog:';
+  const CATALOG_PAUSE_KEY = 'sidesavant:catalog-pause:';
 
   const SYSTEM_PROMPT = [
     'You are SideSavant, a sharp, warm browser sidekick. You sit beside the page the user is reading and help them understand it, question it, and act on it.',
@@ -126,6 +129,7 @@
     stackProgressTitle: $('stack-progress-title'),
     stackProgressFill: $('stack-progress-fill'),
     stackProgressList: $('stack-progress-list'),
+    stackProgressStop: $('stack-progress-stop'),
     reloadConfirm: $('reload-confirm'),
     reloadList: $('reload-list'),
     reloadCancel: $('reload-cancel'),
@@ -143,6 +147,7 @@
     harvestBackdrop: $('harvest-backdrop'),
     harvestStart: $('harvest-start'),
     harvestMode: $('harvest-mode'),
+    harvestPause: $('harvest-pause'),
     harvestStop: $('harvest-stop'),
     harvestProgress: $('harvest-progress'),
     harvestClose: $('harvest-close'),
@@ -187,11 +192,13 @@
     stackTabCache: {},
     stackTabsAt: 0,
     stackInjecting: false,
+    stackCancel: false,
     readProgress: [],
     reloadOpen: false,
     reloadTargets: [],
     clearOpen: false,
     harvest: null,
+    harvestTabId: null,
     harvestMode: 'items',
     harvestOpen: false,
     contextOpen: false,
@@ -402,18 +409,6 @@
         break;
       case 'page:agent-act-result':
         resolveHost('page:agent-act-result', payload || null);
-        break;
-      case 'catalog:progress':
-        handleCatalogProgress(payload);
-        break;
-      case 'catalog:page':
-        handleCatalogPage(payload);
-        break;
-      case 'catalog:done':
-        handleCatalogDone(payload);
-        break;
-      case 'catalog:status':
-        handleCatalogStatus(payload);
         break;
       case 'host:auto-prompt':
         handleAutoPrompt(payload);
@@ -2215,15 +2210,18 @@
       if (store) await store.pruneStack(TAB_ID);
       state.stack = { id: '', epoch: '', createdAt: 0, sources: [] };
       renderStack();
-      // Forget a finished harvest record for this tab too: it would otherwise
-      // be reconciled back into the stack when the panel next boots.
-      try {
-        const key = 'sidesavant:catalog:' + TAB_ID;
-        const got = await new Promise((resolve) => chrome.storage.local.get(key, resolve));
-        const run = got && got[key];
-        if (run && run.status !== 'running') await chrome.storage.local.remove(key);
-      } catch (_) {
-        /* no run record */
+      // Forget this tab's finished harvest record too: it would otherwise
+      // keep page text in storage.local after the Stack that held it is gone.
+      const harvestTab = state.harvestTabId;
+      if (harvestTab != null && !harvestRunning()) {
+        try {
+          await chrome.storage.local.remove([CATALOG_KEY + harvestTab, CATALOG_PAUSE_KEY + harvestTab]);
+        } catch (_) {
+          /* no run record */
+        }
+        state.harvestTabId = null;
+        state.harvest = null;
+        renderHarvest();
       }
     });
   }
@@ -2823,6 +2821,9 @@
 
   function renderReadProgress() {
     if (!els.stackProgress || !state.stackReading) return;
+    // Once the user stops the run the card stays hidden; in-flight reads may
+    // still settle, but they no longer repaint it.
+    if (state.stackCancel) return;
     els.stackProgress.hidden = false;
     const list = state.readProgress || [];
     const settled = list.filter((item) => item.status !== 'queued' && item.status !== 'reading').length;
@@ -2859,10 +2860,35 @@
     else await probeTab(tab, 1);
   }
 
+  // Wakes the in-flight reads so the batch can report as soon as the user
+  // stops it instead of waiting out a slow tab.
+  let stackCancelWaiters = [];
+
+  // The Stop button on the reading card: queued reads are skipped before they
+  // start, in-flight reads are abandoned, and everything already added stays.
+  function cancelStackRead() {
+    if (!state.stackReading || state.stackCancel) return;
+    state.stackCancel = true;
+    for (const item of state.readProgress || []) {
+      if (item.status === 'queued') {
+        item.status = 'cancelled';
+        item.detail = 'cancelled';
+      }
+    }
+    const waiters = stackCancelWaiters;
+    stackCancelWaiters = [];
+    for (const wake of waiters) wake();
+    if (els.stackProgress) els.stackProgress.hidden = true;
+    if (els.stackProgressStop) els.stackProgressStop.disabled = true;
+  }
+
   async function readTabsForStack(tabIds) {
     const ids = Array.isArray(tabIds) ? tabIds.filter((id) => id != null) : [];
     if (!ids.length || state.stackReading) return;
     state.stackReading = true;
+    state.stackCancel = false;
+    stackCancelWaiters = [];
+    if (els.stackProgressStop) els.stackProgressStop.disabled = false;
     state.stackQueue = ids.length;
     state.stackDone = 0;
     updateStackAdd();
@@ -2877,12 +2903,25 @@
     });
     renderReadProgress();
     await mapLimit(ids, 4, async (tabId) => {
+      if (state.stackCancel) return;
       const entry = state.readProgress.find((item) => item.tabId === tabId);
       const tab = state.stackTabs.find((item) => item.tabId === tabId);
       if (entry) entry.status = 'reading';
       if (tab) { tab.status = 'reading'; updateTabRow(tab); }
       renderReadProgress();
-      const reply = await readTab(tabId, maxChars);
+      const reply = await Promise.race([
+        readTab(tabId, maxChars),
+        new Promise((resolve) => { stackCancelWaiters.push(() => resolve(null)); }),
+      ]);
+      // A stopped batch drops whatever a slow tab answers after the fact.
+      if (state.stackCancel) {
+        if (entry) { entry.status = 'cancelled'; entry.detail = 'cancelled'; }
+        if (tab) {
+          tab.status = tab.available ? 'ready' : 'failed';
+          updateTabRow(tab);
+        }
+        return;
+      }
       done += 1;
       state.stackDone = done;
       updateStackAdd();
@@ -2922,22 +2961,32 @@
       }
       renderReadProgress();
     });
+    const cancelled = state.stackCancel;
+    state.stackCancel = false;
     state.stackReading = false;
-    // Leave the finished card up for a beat so 100% is actually seen.
-    setTimeout(() => {
-      if (!state.stackReading && els.stackProgress) els.stackProgress.hidden = true;
-    }, 500);
     state.stackQueue = 0;
     state.stackDone = 0;
     state.stackFailed = failed;
     updateStackAdd();
-    if (failed.length) {
-      showGrantNote(failed);
+    if (cancelled) {
+      // Be honest about a partial run: the sources that made it are kept, and
+      // the rest are reported as not read rather than as a finished batch.
+      if (els.stackProgress) els.stackProgress.hidden = true;
+      els.stackNote.textContent = 'Added ' + added + ' of ' + ids.length + '.';
+      toast('Added ' + added + ' of ' + ids.length + '.');
     } else {
-      els.stackNote.textContent = added
-        ? 'Added ' + added + ' source' + (added === 1 ? '' : 's') + '.'
-        : 'Those tabs were already in the stack.';
-      if (added) toast('Added ' + added + ' source' + (added === 1 ? '' : 's') + ' to the stack.');
+      // Leave the finished card up for a beat so 100% is actually seen.
+      setTimeout(() => {
+        if (!state.stackReading && els.stackProgress) els.stackProgress.hidden = true;
+      }, 500);
+      if (failed.length) {
+        showGrantNote(failed);
+      } else {
+        els.stackNote.textContent = added
+          ? 'Added ' + added + ' source' + (added === 1 ? '' : 's') + '.'
+          : 'Those tabs were already in the stack.';
+        if (added) toast('Added ' + added + ' source' + (added === 1 ? '' : 's') + ' to the stack.');
+      }
     }
     for (const tab of state.stackTabs) tab.checked = false;
     renderStackTabs();
@@ -3018,10 +3067,15 @@
     const lines = [];
     if (run) {
       const status = run.status || 'running';
-      lines.push(status === 'running'
-        ? 'Harvesting · ' + (run.pagesDone || 0) + ' pages'
-        : 'Finished · ' + (run.pagesDone || 0) + ' pages' + (run.reason ? ' (' + run.reason + ')' : ''));
-      if (run.currentUrl) lines.push('Now: ' + run.currentUrl);
+      const paused = status === 'running' && run.paused;
+      lines.push(run.starting
+        ? 'Opening a harvest tab…'
+        : paused
+          ? 'Paused · ' + (run.pagesDone || 0) + ' pages'
+          : status === 'running'
+            ? 'Harvesting · ' + (run.pagesDone || 0) + ' pages'
+            : 'Finished · ' + (run.pagesDone || 0) + ' pages' + (run.reason ? ' (' + run.reason + ')' : ''));
+      if (run.currentUrl && !run.starting) lines.push('Now: ' + run.currentUrl);
       if (run.queue) lines.push('Queued: ' + run.queue);
       if (run.chars) lines.push('Last page: ' + formatCount(run.chars) + ' chars');
       if (run.lastAdded) lines.push('Added: ' + run.lastAdded);
@@ -3033,85 +3087,218 @@
     }
     els.harvestProgress.textContent = lines.join('\n');
     const running = harvestRunning();
+    const controllable = running && !run.starting && state.harvestTabId != null;
     els.harvestStart.hidden = running;
-    els.harvestStop.hidden = !running;
+    if (els.harvestStop) els.harvestStop.hidden = !controllable;
+    if (els.harvestPause) {
+      els.harvestPause.hidden = !controllable;
+      els.harvestPause.textContent = run && run.paused ? 'Resume' : 'Pause';
+      els.harvestPause.setAttribute('aria-pressed', String(Boolean(run && run.paused)));
+    }
     els.harvest.setAttribute('aria-expanded', String(state.harvestOpen));
   }
 
-  function startHarvest() {
+  async function startHarvest() {
     if (harvestRunning()) return;
+    let url = (state.page && state.page.meta && state.page.meta.url) || '';
+    if (!url && ownTabId() != null) {
+      // Context may not have arrived yet on a fresh mount; the tab itself
+      // still knows its URL.
+      try {
+        const tab = await chrome.tabs.get(ownTabId());
+        url = (tab && tab.url) || '';
+      } catch (_) {
+        /* no tab */
+      }
+    }
+    if (!/^https?:\/\//i.test(url)) {
+      toast('Open a web page before harvesting.');
+      return;
+    }
     const runId = 'h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     const crawl = window.SideSavantCrawl;
     state.harvest = {
       runId,
       status: 'running',
       pagesDone: 0,
-      currentUrl: (state.page && state.page.meta && state.page.meta.url) || '',
+      currentUrl: url,
       queue: 0,
       chars: 0,
       reason: '',
       lastAdded: '',
-    };
-    renderHarvest();
-    toHost('catalog:start', {
-      runId,
       mode: state.harvestMode || 'items',
-      maxPages: crawl ? crawl.CATALOG_DEFAULT_PAGES : 25,
-    });
+      paused: false,
+      starting: true,
+    };
+    state.harvestTabId = null;
+    renderHarvest();
+    // The background opens an inactive tab for the run and hands it to the
+    // content script there; this panel only follows the run record after this.
+    const reply = await runtimeSend({
+      type: 'sidesavant:harvest-start',
+      payload: {
+        startUrl: url,
+        mode: state.harvestMode || 'items',
+        maxPages: crawl ? crawl.CATALOG_DEFAULT_PAGES : 25,
+      },
+    }, 40000);
+    if (!reply || !reply.ok || reply.tabId == null) {
+      state.harvest.status = 'error';
+      state.harvest.starting = false;
+      state.harvest.reason = (reply && reply.error) || 'no reply';
+      renderHarvest();
+      toast('Harvest did not start' + (reply && reply.error ? ' (' + reply.error + ')' : '') + '.');
+      return;
+    }
+    state.harvestTabId = reply.tabId;
+    if (reply.runId) state.harvest.runId = reply.runId;
+    state.harvest.starting = false;
+    renderHarvest();
+    // The first run record may already be in storage: read it now instead of
+    // waiting for the next page change.
+    await refreshHarvestRun();
   }
 
-  function stopHarvest() {
-    if (!state.harvest) return;
-    toHost('catalog:stop', { runId: state.harvest.runId });
+  async function stopHarvest() {
+    if (!state.harvest || state.harvestTabId == null) return;
     els.harvestProgress.textContent = 'Stopping…';
+    const reply = await runtimeSend({
+      type: 'sidesavant:harvest-stop',
+      payload: { tabId: state.harvestTabId },
+    }, 20000);
+    if (!reply || !reply.ok) {
+      await refreshHarvestRun();
+      if (harvestRunning()) toast('Could not stop the harvest.');
+      return;
+    }
+    await refreshHarvestRun();
   }
 
-  function handleCatalogProgress(payload) {
-    if (!payload) return;
+  async function toggleHarvestPause() {
+    if (!harvestRunning() || !state.harvest || state.harvestTabId == null) return;
+    const paused = !state.harvest.paused;
+    state.harvest.paused = paused;
+    renderHarvest();
+    const reply = await runtimeSend({
+      type: 'sidesavant:harvest-pause',
+      payload: { tabId: state.harvestTabId, paused },
+    }, 10000);
+    if (!reply || !reply.ok) {
+      if (state.harvest) state.harvest.paused = !paused;
+      renderHarvest();
+      toast('Could not ' + (paused ? 'pause' : 'resume') + ' the harvest.');
+      return;
+    }
+    if (state.harvest) {
+      state.harvest.paused = Boolean(reply.paused);
+      renderHarvest();
+    }
+  }
+
+  // Fold a run record (from storage, never the host bridge) into the sheet.
+  // The record is written by the harvest tab and can change while this panel
+  // is closed, so every read goes through the same path.
+  function applyHarvestRun(run, paused) {
+    if (!run || !run.runId) return;
     const previous = state.harvest || {};
+    const wasRunning = previous.runId === run.runId && previous.status === 'running';
+    const pages = Array.isArray(run.pages) ? run.pages : [];
+    const lastPage = pages.length ? pages[pages.length - 1] : null;
+    const status = run.status || 'running';
     state.harvest = {
-      ...previous,
-      runId: payload.runId || previous.runId || '',
-      status: payload.status || 'running',
-      mode: payload.mode || previous.mode || '',
-      pagesDone: Number(payload.pagesDone) || 0,
-      queue: Number(payload.queue) || 0,
-      currentUrl: payload.currentUrl || '',
-      chars: Number(payload.chars) || 0,
-      reason: payload.reason || '',
+      runId: run.runId,
+      status,
+      pagesDone: Number(run.pagesDone) || 0,
+      queue: Array.isArray(run.queue) ? run.queue.length : 0,
+      currentUrl: run.currentUrl || '',
+      chars: pages.length ? Number(pages[pages.length - 1].chars) || 0 : 0,
+      reason: run.reason || '',
+      lastAdded: lastPage ? (lastPage.title || lastPage.url || '') : (previous.lastAdded || ''),
+      mode: run.mode || previous.mode || '',
+      paused: status === 'running' && Boolean(paused),
+      starting: false,
     };
     renderHarvest();
+    void reconcileHarvestOnce(run);
+    if (wasRunning && status !== 'running') {
+      toast('Harvest finished: ' + state.harvest.pagesDone + ' pages'
+        + (state.harvest.reason ? ' (' + state.harvest.reason + ')' : '') + '.');
+    }
   }
 
-  function handleCatalogPage(payload) {
-    if (!payload || !payload.page) return;
-    const page = payload.page;
-    if (!state.harvest) state.harvest = { runId: payload.runId, status: 'running', pagesDone: 0 };
-    else if (!state.harvest.runId) state.harvest.runId = payload.runId;
-    state.harvest.lastAdded = page.title || page.url || 'a page';
-    renderHarvest();
-    void addStackSource({
-      kind: 'catalog',
-      tabId: ownTabId(),
-      url: page.url,
-      title: page.title,
-      domain: domainOf(page.url),
-      text: page.text,
-      chars: page.chars,
-      hash: page.hash,
-    });
+  async function refreshHarvestRun() {
+    if (state.harvestTabId == null) return null;
+    const run = await storageGet('local', CATALOG_KEY + state.harvestTabId);
+    if (!run) return null;
+    const paused = await storageGet('local', CATALOG_PAUSE_KEY + state.harvestTabId);
+    applyHarvestRun(run, Boolean(paused));
+    return run;
   }
 
-  function handleCatalogDone(payload) {
-    if (!state.harvest) state.harvest = { runId: payload && payload.runId, pagesDone: 0 };
-    state.harvest.status = payload && payload.reason === 'stopped' ? 'stopped' : 'done';
-    state.harvest.reason = (payload && payload.reason) || '';
-    renderHarvest();
-    // The last page is harvested just before the run ends. Asking for the
-    // final status here pulls it into the stack while the panel is still open.
-    toHost('catalog:status', {});
-    toast('Harvest finished: ' + (state.harvest.pagesDone || 0) + ' pages'
-      + (state.harvest.reason ? ' (' + state.harvest.reason + ')' : '') + '.');
+  // A panel remounts on every navigation, so a harvest started before one has
+  // to be found again from storage. A live run is adopted; a finished run is
+  // adopted only when this panel followed it before (the session watermark
+  // names its run and tab), so another tab's record is never replayed here.
+  async function adoptHarvestRun() {
+    let seen = null;
+    try {
+      const got = await new Promise((resolve) => {
+        chrome.storage.session.get(HARVEST_SEEN_KEY + TAB_ID, resolve);
+      });
+      seen = got && got[HARVEST_SEEN_KEY + TAB_ID] ? JSON.parse(got[HARVEST_SEEN_KEY + TAB_ID]) : null;
+    } catch (_) {
+      seen = null;
+    }
+    let all = {};
+    try {
+      all = await new Promise((resolve) => {
+        chrome.storage.local.get(null, (got) => {
+          void chrome.runtime.lastError;
+          resolve(got || {});
+        });
+      });
+    } catch (_) {
+      return null;
+    }
+    const candidates = [];
+    for (const [key, value] of Object.entries(all)) {
+      if (!key.startsWith(CATALOG_KEY) || !value || !value.runId) continue;
+      const tabId = Number(key.slice(CATALOG_KEY.length));
+      if (!Number.isInteger(tabId)) continue;
+      const mine = Boolean(seen && seen.runId === value.runId);
+      if (value.status !== 'running' && !mine) continue;
+      candidates.push({ tabId, run: value, mine });
+    }
+    if (!candidates.length) return null;
+    // A live run is what a remounted panel must keep following; the
+    // watermark only breaks ties between finished records.
+    candidates.sort((a, b) => (
+      Number(b.run.status === 'running') - Number(a.run.status === 'running')
+      || Number(b.mine) - Number(a.mine)
+      || (Number(b.run.updatedAt) || 0) - (Number(a.run.updatedAt) || 0)
+    ));
+    state.harvestTabId = candidates[0].tabId;
+    // Re-read after remembering the tab: the record may have changed while
+    // this scan was in flight, before the storage listener would accept it.
+    return refreshHarvestRun();
+  }
+
+  function handleHarvestStorage(changes) {
+    if (state.harvestTabId == null) return;
+    const runChange = changes[CATALOG_KEY + state.harvestTabId];
+    const pauseChange = changes[CATALOG_PAUSE_KEY + state.harvestTabId];
+    if (!runChange && !pauseChange) return;
+    const paused = pauseChange
+      ? Boolean(pauseChange.newValue)
+      : Boolean(state.harvest && state.harvest.paused);
+    if (runChange && runChange.newValue) {
+      applyHarvestRun(runChange.newValue, paused);
+      return;
+    }
+    if (state.harvest) {
+      state.harvest.paused = paused && harvestRunning();
+      renderHarvest();
+    }
   }
 
   // A harvest keeps running across navigations, and every navigation remounts
@@ -3148,32 +3335,39 @@
     return stored;
   }
 
-  function handleCatalogStatus(payload) {
-    const run = payload && payload.run;
-    if (!run) {
-      if (state.harvest && state.harvest.status === 'running') state.harvest.status = 'stopped';
-      renderHarvest();
-      return;
-    }
-    const pages = Array.isArray(run.pages) ? run.pages : [];
-    state.harvest = {
-      runId: run.runId || '',
-      status: run.status || 'running',
-      pagesDone: Number(run.pagesDone) || 0,
-      queue: Array.isArray(run.queue) ? run.queue.length : 0,
-      currentUrl: run.currentUrl || '',
-      chars: pages.length ? Number(pages[pages.length - 1].chars) || 0 : 0,
-      reason: run.reason || '',
-      lastAdded: (state.harvest && state.harvest.lastAdded) || '',
-    };
-    renderHarvest();
-    // Pages are folded in once per run, running or finished: a finished run
-    // still holds the last harvested page, while the watermark keeps a cleared
-    // stack from being replayed.
-    void reconcileHarvestOnce(run);
-  }
-
   const HARVEST_SEEN_KEY = 'sidesavant:harvestSeen:';
+
+  // The harvest tab is gone when a run ends, so the panel trims the run
+  // record itself (the content script used to do this on catalog:trim). Only
+  // a finished record is trimmed: while the run is live the harvest tab is
+  // still writing pages, and a read-modify-write here could overwrite one.
+  // Trims are serialized so two storage events cannot interleave.
+  let harvestTrimChain = Promise.resolve();
+
+  function trimHarvestRun(run, count) {
+    if (!run || !run.runId || state.harvestTabId == null) return Promise.resolve();
+    const key = CATALOG_KEY + state.harvestTabId;
+    const work = async () => {
+      const current = await storageGet('local', key);
+      if (!current || current.runId !== run.runId || current.status === 'running') return;
+      const pages = Array.isArray(current.pages) ? current.pages : [];
+      const limit = Math.min(pages.length, Math.max(0, Number(count) || 0));
+      let changed = false;
+      for (let index = 0; index < limit; index += 1) {
+        const page = pages[index];
+        if (!page || !Object.prototype.hasOwnProperty.call(page, 'text')) continue;
+        // Only drop text the Stack really holds: the watermark says it was
+        // stored, and this checks it was not removed since.
+        if (!stackHasSource(page.url, page.hash)) continue;
+        delete page.text;
+        changed = true;
+      }
+      if (changed) await storageSet('local', key, current);
+    };
+    const next = harvestTrimChain.then(work, work);
+    harvestTrimChain = next.catch(() => {});
+    return next;
+  }
 
   async function reconcileHarvestOnce(run) {
     if (!run || !run.runId) return;
@@ -3186,20 +3380,22 @@
     const pages = Array.isArray(run.pages) ? run.pages : [];
     // Pages only ever append, so a count watermark covers a run that grows
     // while the panel is open without replaying what was already added.
-    const from = record && record.runId === run.runId ? Math.min(Number(record.count) || 0, pages.length) : 0;
-    if (from >= pages.length) return;
-    const stored = await reconcileHarvestPages(pages.slice(from));
-    const count = Math.min(pages.length, from + stored);
-    try {
-      chrome.storage.session.set({ [key]: JSON.stringify({ runId: run.runId, count }) });
-    } catch (_) {
-      /* ignore */
+    let count = record && record.runId === run.runId ? Math.min(Number(record.count) || 0, pages.length) : 0;
+    if (count < pages.length) {
+      const stored = await reconcileHarvestPages(pages.slice(count));
+      const next = Math.min(pages.length, count + stored);
+      if (next !== count) {
+        count = next;
+        try {
+          chrome.storage.session.set({ [key]: JSON.stringify({ runId: run.runId, count, tabId: state.harvestTabId }) });
+        } catch (_) {
+          /* ignore */
+        }
+      }
     }
-    // The run record in storage.local keeps each harvested page's text until
-    // it is in IndexedDB. Send the trim only after the adds above completed,
-    // and only for the pages that are safely stored: a failed write must not
-    // lose the only copy of the text.
-    if (count > 0) toHost('catalog:trim', { runId: run.runId, count });
+    // Only a finished run is trimmed: during the run the harvest tab still
+    // owns the record, and it stays the only writer.
+    if (count > 0 && run.status !== 'running') await trimHarvestRun(run, count);
   }
 
   function openHarvestSheet() {
@@ -3223,7 +3419,10 @@
     els.harvest.setAttribute('aria-expanded', 'true');
     state.harvestOpen = true;
     renderHarvest();
-    toHost('catalog:status', {});
+    // The sheet reads the run record, never the host bridge: the harvest runs
+    // in its own tab and this panel may never have talked to it.
+    if (state.harvestTabId != null) void refreshHarvestRun();
+    else void adoptHarvestRun();
     setTimeout(() => (harvestRunning() ? els.harvestStop : els.harvestStart).focus(), 260);
   }
 
@@ -3831,12 +4030,14 @@
   els.stackAdd.addEventListener('click', () => {
     void readTabsForStack(selectedTabs().map((tab) => tab.tabId));
   });
+  if (els.stackProgressStop) els.stackProgressStop.addEventListener('click', cancelStackRead);
 
   els.harvest.addEventListener('click', openHarvestSheet);
   els.harvestClose.addEventListener('click', closeHarvestSheet);
   els.harvestBackdrop.addEventListener('click', closeHarvestSheet);
-  els.harvestStart.addEventListener('click', startHarvest);
-  els.harvestStop.addEventListener('click', stopHarvest);
+  els.harvestStart.addEventListener('click', () => { void startHarvest(); });
+  if (els.harvestPause) els.harvestPause.addEventListener('click', () => { void toggleHarvestPause(); });
+  els.harvestStop.addEventListener('click', () => { void stopHarvest(); });
 
   els.contextMeter.addEventListener('click', () => toggleContextPopover());
   document.addEventListener('click', (event) => {
@@ -3928,6 +4129,7 @@
           if (state.historyOpen) renderHistory();
         }
       }
+      handleHarvestStorage(changes);
     });
   } catch (_) {
     /* storage unavailable */
@@ -3986,9 +4188,10 @@
     autosize();
     if (window.SideSavantAgent) await window.SideSavantAgent.restore();
     await ensureContext();
-    // A catalog run survives navigation; the host answers with its record so
-    // this fresh panel can show the run that reopened it.
-    toHost('catalog:status', {});
+    // A harvest runs in its own tab and survives this panel's navigation, so
+    // a remounted panel finds the live run in storage instead of asking the
+    // host (which knows nothing about the other tab).
+    void adoptHarvestRun();
     toHost('panel:ready', {});
   }
 

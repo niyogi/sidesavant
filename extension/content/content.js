@@ -1247,6 +1247,16 @@
       return;
     }
 
+    // A harvest tab is a tool tab: page-load automation there would mount a
+    // second panel and spend the key on pages the harvest already owns. The
+    // record is keyed by this tab id, so a running one identifies the tab.
+    try {
+      const run = await readCatalogRun();
+      if (run && run.status === 'running') return;
+    } catch (_) {
+      /* no run record */
+    }
+
     let prefs;
     try {
       prefs = await SideSavantPrefs.read();
@@ -1276,6 +1286,7 @@
 
   const CATALOG_KEY = 'sidesavant:catalog:';
   const CATALOG_STOP_KEY = 'sidesavant:catalog-stop:';
+  const CATALOG_PAUSE_KEY = 'sidesavant:catalog-pause:';
   const CATALOG_MAX_QUEUE = 200;
   const CATALOG_MAX_LINKS = 400;
   // A run record is keyed by tab id and lives in storage.local across browser
@@ -1468,33 +1479,82 @@
     } catch (_) {
       // The run is over even when its last checkpoint cannot be saved.
     }
+    if (tabId != null) await localRemove(CATALOG_PAUSE_KEY + tabId);
     // Leave the stop flag for the next start (or maybeResumeCatalog) to clear.
     // An in-flight harvest may still be between its last status check and a
     // write; the flag is what keeps it from navigating again.
     post('catalog:done', { runId: run.runId, reason: run.reason });
   }
 
-  function whenVisible() {
-    if (document.visibilityState !== 'hidden') return Promise.resolve();
+  // A harvest runs in its own inactive tab (the background creates it), so
+  // page visibility is not a gate: the tab is hidden by design. The panel's
+  // pause flag is the only voluntary wait; a stop or a replaced run ends the
+  // wait too, so a paused harvest can always be stopped.
+  function whenNotPaused(runId) {
     return new Promise((resolve) => {
-      const check = () => {
-        if (document.visibilityState === 'hidden') return;
-        document.removeEventListener('visibilitychange', check);
+      let settled = false;
+      let timer = null;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { chrome.storage.onChanged.removeListener(onChange); } catch (_) { /* noop */ }
         resolve();
       };
-      document.addEventListener('visibilitychange', check);
+      const schedule = () => {
+        if (!settled) timer = setTimeout(check, 600);
+      };
+      const check = async () => {
+        if (settled) return;
+        if (tabId == null) {
+          finish();
+          return;
+        }
+        try {
+          const got = await localGet([CATALOG_PAUSE_KEY + tabId, CATALOG_STOP_KEY + tabId]);
+          const paused = Boolean(got[CATALOG_PAUSE_KEY + tabId]);
+          const stopped = Boolean(got[CATALOG_STOP_KEY + tabId]);
+          if (!paused || stopped) {
+            finish();
+            return;
+          }
+          const run = await readCatalogRun();
+          if (!run || run.runId !== runId || run.status !== 'running') {
+            finish();
+            return;
+          }
+        } catch (_) {
+          finish();
+          return;
+        }
+        schedule();
+      };
+      const onChange = (changes, area) => {
+        if (area !== 'local' || tabId == null) return;
+        if (!changes[CATALOG_PAUSE_KEY + tabId] && !changes[CATALOG_STOP_KEY + tabId]) return;
+        clearTimeout(timer);
+        void check();
+      };
+      try {
+        chrome.storage.onChanged.addListener(onChange);
+      } catch (_) {
+        resolve();
+        return;
+      }
+      void check();
     });
   }
 
   async function catalogStart(payload) {
     const request = payload && typeof payload === 'object' ? payload : {};
-    // Resolves the tab id (a start always comes from a mounted panel, but the
-    // run record has to be keyed even if the mount used a fallback id).
+    // Resolves the tab id: the run record is keyed by the tab that harvests,
+    // which the background created for this run (or the panel's own tab for
+    // the legacy postMessage path).
     await readCatalogRun();
-    if (tabId == null) return;
+    if (tabId == null) return { ok: false, reason: 'no-tab' };
     const lib = crawlLib();
     const current = canonicalUrl(location.href);
-    if (!current) return;
+    if (!current) return { ok: false, reason: 'bad-url' };
     const requested = Math.floor(Number(request.maxPages));
     const ceiling = lib ? lib.CATALOG_MAX_PAGES : 100;
     const fallback = lib ? lib.CATALOG_DEFAULT_PAGES : 25;
@@ -1519,15 +1579,16 @@
       updatedAt: Date.now(),
       reason: '',
     };
-    await localRemove(CATALOG_STOP_KEY + tabId);
+    await localRemove([CATALOG_STOP_KEY + tabId, CATALOG_PAUSE_KEY + tabId]);
     try {
       await writeCatalogRun(run);
     } catch (_) {
       post('catalog:done', { runId: run.runId, reason: 'storage' });
-      return;
+      return { ok: false, reason: 'storage' };
     }
     post('catalog:progress', catalogProgress(run));
     void catalogHarvest(run);
+    return { ok: true, runId: run.runId, tabId };
   }
 
   async function catalogStop(payload) {
@@ -1540,6 +1601,7 @@
     } catch (_) {
       // The flag could not be written; finishing the run below still stops it.
     }
+    await localRemove(CATALOG_PAUSE_KEY + tabId);
     if (run && run.status === 'running') await finishCatalog(run, 'stopped');
   }
 
@@ -1612,7 +1674,10 @@
   async function catalogHarvest(run) {
     if (!run) return;
     if (catalogBusy) {
-      catalogPending = run;
+      // A second request for the same run is the resume path racing the start:
+      // the busy loop already re-reads the record, so only a different run is
+      // worth queueing.
+      if (!catalogPending || catalogPending.runId !== run.runId) catalogPending = run;
       return;
     }
     catalogBusy = true;
@@ -1625,7 +1690,7 @@
         return;
       }
 
-      await whenVisible();
+      await whenNotPaused(latest.runId);
       // The panel may have stopped or replaced the run while the tab waited.
       const currentRun = await readCatalogRun();
       if (!currentRun || currentRun.runId !== latest.runId || currentRun.status !== 'running') return;
@@ -1722,6 +1787,18 @@
       }
       post('catalog:progress', catalogProgress(latest));
 
+      // Honor a pause or a stop before the politeness delay too: Stop should
+      // not have to wait it out, and the page just harvested is already in the
+      // record, so finishing now keeps it.
+      await whenNotPaused(latest.runId);
+      const early = await readCatalogRun();
+      if (!early || early.runId !== latest.runId || early.status !== 'running') return;
+      const earlyStop = await localGet(CATALOG_STOP_KEY + tabId);
+      if (earlyStop && earlyStop[CATALOG_STOP_KEY + tabId]) {
+        await finishCatalog(early, 'stopped');
+        return;
+      }
+
       // One breath between requests, then check the run again before leaving.
       await sleep(Math.max(0, Number(latest.delayMs) || 1200));
       const after = await readCatalogRun();
@@ -1731,7 +1808,7 @@
         await finishCatalog(after, 'stopped');
         return;
       }
-      await whenVisible();
+      await whenNotPaused(latest.runId);
       // The tab may have waited a long time: re-check the run before leaving.
       const finalRun = await readCatalogRun();
       if (!finalRun || finalRun.runId !== latest.runId || finalRun.status !== 'running') return;
@@ -1752,9 +1829,10 @@
     }
   }
 
-  // A run survives navigation, so every page load checks for one. The panel is
-  // the only progress surface and it is destroyed by navigation too, so an
-  // active run reopens it (the same thing maybeResumeTask does for the agent).
+  // A run survives navigation, so every page load checks for one and picks it
+  // up. The harvest runs in its own tab; the panel that shows progress lives
+  // in another tab and reads the run record from storage, so nothing is opened
+  // here (unlike maybeResumeTask, which reopens the agent's panel).
   async function maybeResumeCatalog() {
     try {
       const run = await readCatalogRun();
@@ -1780,7 +1858,8 @@
         if (tabId != null) await localRemove(CATALOG_STOP_KEY + tabId);
         return;
       }
-      show();
+      // The harvest runs in its own tab and the panel showing progress lives in
+      // another one: do not open a panel here, just continue across navigation.
       void catalogHarvest(run);
     } catch (_) {
       /* silent */
@@ -2322,6 +2401,18 @@
   try {
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (!message || typeof message !== 'object') return;
+      // The background pings a tab before handing it work (a harvest tab may
+      // still be loading) and starts catalog runs through this message.
+      if (message.type === 'sidesavant:ping') {
+        sendResponse({ ok: true, tabId: tabId == null ? null : tabId });
+        return;
+      }
+      if (message.type === 'sidesavant:catalog-run') {
+        catalogStart(message.payload)
+          .then((result) => sendResponse(result || { ok: false, reason: 'failed' }))
+          .catch((error) => sendResponse({ ok: false, reason: error && error.message ? error.message : 'failed' }));
+        return true;
+      }
       // The background fans out to every tab for the Stack's multi-tab
       // sources. Answer with the same payload page:context uses, budgeted to
       // the per-source ceiling.

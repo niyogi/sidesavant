@@ -315,6 +315,269 @@ async function openPanelOnTab(tabId) {
   }
 }
 
+// ── Catalog harvesting ───────────────────────────────────────────────────
+//
+// A harvest runs in its own inactive tab so the page the user is reading is
+// never reloaded. The run record is keyed by the harvest tab id (content.js
+// writes it); the panel watches sidesavant:catalog:* through
+// storage.onChanged and can live in a different tab. Only tab ids recorded
+// here are ever closed here, and a harvest tab's run record is kept after the
+// tab closes until the panel has consumed its pages.
+
+const HARVEST_TABS_KEY = 'sidesavant:harvest-tabs';
+const CATALOG_KEY = 'sidesavant:catalog:';
+const CATALOG_STOP_KEY = 'sidesavant:catalog-stop:';
+const CATALOG_PAUSE_KEY = 'sidesavant:catalog-pause:';
+const HARVEST_READY_TIMEOUT_MS = 30000;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function sessionGet(key) {
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.session.get(key, (got) => {
+        void chrome.runtime.lastError;
+        resolve(got && got[key] != null ? got[key] : null);
+      });
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
+function sessionSet(key, value) {
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.session.set({ [key]: value }, () => resolve(!chrome.runtime.lastError));
+    } catch (_) {
+      resolve(false);
+    }
+  });
+}
+
+function localRemove(keys) {
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.local.remove(keys, () => {
+        void chrome.runtime.lastError;
+        resolve();
+      });
+    } catch (_) {
+      resolve();
+    }
+  });
+}
+
+// The session map of harvest tab ids survives a suspended worker but not a
+// browser restart. Writes are serialized so a start and a tab close cannot
+// lose each other's entry.
+let harvestTabsChain = Promise.resolve();
+
+function withHarvestTabs(work) {
+  const next = harvestTabsChain.then(work, work);
+  harvestTabsChain = next.catch(() => {});
+  return next;
+}
+
+async function readHarvestTabs() {
+  const map = await sessionGet(HARVEST_TABS_KEY);
+  return map && typeof map === 'object' ? map : {};
+}
+
+function updateHarvestTabs(mutate) {
+  return withHarvestTabs(async () => {
+    const map = await readHarvestTabs();
+    const result = await mutate(map);
+    await sessionSet(HARVEST_TABS_KEY, map);
+    return result;
+  });
+}
+
+function rememberHarvestTab(tabId, runId) {
+  return updateHarvestTabs((map) => {
+    map[String(tabId)] = { runId, at: Date.now() };
+  });
+}
+
+function takeHarvestTab(tabId) {
+  return updateHarvestTabs((map) => {
+    const entry = map[String(tabId)] || null;
+    delete map[String(tabId)];
+    return entry;
+  });
+}
+
+function isHarvestTab(tabId) {
+  return withHarvestTabs(async () => {
+    const map = await readHarvestTabs();
+    return Boolean(map[String(tabId)]);
+  });
+}
+
+async function closeHarvestTab(tabId) {
+  if (!(await isHarvestTab(tabId))) return false;
+  try {
+    await chrome.tabs.remove(tabId);
+    return true;
+  } catch (_) {
+    // Already gone (onRemoved may have taken the entry first).
+    await takeHarvestTab(tabId);
+    return false;
+  }
+}
+
+// Stop/pause carry the run id (and optionally the harvest tab id). When the
+// id is missing the run record itself is the index, so a panel that only saw
+// a storage change can still control the run.
+async function findHarvestTab(payload) {
+  const requested = Number(payload && payload.tabId);
+  const runId = String((payload && payload.runId) || '');
+  const map = await readHarvestTabs();
+  if (Number.isInteger(requested) && requested >= 0 && map[String(requested)]) return requested;
+  for (const [id, entry] of Object.entries(map)) {
+    const tabId = Number(id);
+    if (!Number.isInteger(tabId)) continue;
+    if (!runId || (entry && entry.runId === runId)) return tabId;
+  }
+  if (!runId) return null;
+  try {
+    const all = await new Promise((resolve) => {
+      chrome.storage.local.get(null, (got) => {
+        void chrome.runtime.lastError;
+        resolve(got || {});
+      });
+    });
+    for (const [key, value] of Object.entries(all)) {
+      if (!key.startsWith(CATALOG_KEY) || !value || value.runId !== runId) continue;
+      const tabId = Number(key.slice(CATALOG_KEY.length));
+      if (Number.isInteger(tabId)) return tabId;
+    }
+  } catch (_) {
+    /* no record */
+  }
+  return null;
+}
+
+async function pingContentScript(tabId) {
+  try {
+    const reply = await chrome.tabs.sendMessage(tabId, { type: 'sidesavant:ping' });
+    return Boolean(reply && reply.ok);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function waitForContentScript(tabId) {
+  const deadline = Date.now() + HARVEST_READY_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (await pingContentScript(tabId)) return true;
+    await sleep(250);
+  }
+  return false;
+}
+
+async function startHarvest(payload, panelTabId) {
+  const request = payload && typeof payload === 'object' ? payload : {};
+  const url = String(request.startUrl || '');
+  if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'bad-url' };
+  let tab;
+  try {
+    tab = await chrome.tabs.create({ url, active: false });
+  } catch (_) {
+    return { ok: false, error: 'tab' };
+  }
+  if (!tab || tab.id == null) return { ok: false, error: 'tab' };
+  // chrome.tabs.create always makes a new tab, but never drive the panel's own
+  // tab if that ever changes.
+  if (panelTabId != null && tab.id === panelTabId) return { ok: false, error: 'same-tab' };
+  const runId = String(request.runId || ('h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)));
+  await rememberHarvestTab(tab.id, runId);
+  if (!(await waitForContentScript(tab.id))) {
+    await closeHarvestTab(tab.id);
+    return { ok: false, error: 'no-content' };
+  }
+  try {
+    const result = await chrome.tabs.sendMessage(tab.id, {
+      type: 'sidesavant:catalog-run',
+      payload: { runId, mode: request.mode, maxPages: request.maxPages },
+    });
+    if (!result || result.ok === false) {
+      await closeHarvestTab(tab.id);
+      return { ok: false, error: (result && result.reason) || 'start-failed' };
+    }
+    return { ok: true, runId, tabId: tab.id };
+  } catch (_) {
+    await closeHarvestTab(tab.id);
+    return { ok: false, error: 'no-reply' };
+  }
+}
+
+async function tabExists(tabId) {
+  try {
+    await chrome.tabs.get(tabId);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function stopHarvest(payload) {
+  const tabId = await findHarvestTab(payload);
+  if (tabId == null) return { ok: false, error: 'no-run' };
+  // A run record kept for the panel can outlive its tab; there is nothing
+  // left to stop then, and no flag should be left behind.
+  if (!(await tabExists(tabId))) return { ok: true, tabId, closed: true };
+  const runId = String((payload && payload.runId) || '');
+  await localSet(CATALOG_STOP_KEY + tabId, { runId, at: Date.now() });
+  await localRemove(CATALOG_PAUSE_KEY + tabId);
+  // Give the content script a moment to finish the page it is on and write
+  // the stopped state itself; force it only when the tab no longer answers.
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const run = await localGet(CATALOG_KEY + tabId);
+    if (!run || run.status !== 'running') break;
+    if (attempt === 11) {
+      run.status = 'stopped';
+      run.reason = 'stopped';
+      run.nextUrl = '';
+      run.updatedAt = Date.now();
+      await localSet(CATALOG_KEY + tabId, run);
+      break;
+    }
+    await sleep(100);
+  }
+  await closeHarvestTab(tabId);
+  return { ok: true, tabId };
+}
+
+async function pauseHarvest(payload) {
+  const tabId = await findHarvestTab(payload);
+  if (tabId == null) return { ok: false, error: 'no-run' };
+  if (!(await tabExists(tabId))) return { ok: false, error: 'no-tab' };
+  const request = payload || {};
+  const paused = request.paused !== false && request.resume !== true && request.action !== 'resume';
+  if (paused) {
+    await localSet(CATALOG_PAUSE_KEY + tabId, { runId: String(request.runId || ''), at: Date.now() });
+  } else {
+    await localRemove(CATALOG_PAUSE_KEY + tabId);
+  }
+  return { ok: true, tabId, paused };
+}
+
+// The content script owns the run record; when it says the run is no longer
+// running, the harvest tab has done its job. Only a recorded harvest tab is
+// ever closed, and its record stays for the panel.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  for (const [key, change] of Object.entries(changes || {})) {
+    if (!key.startsWith(CATALOG_KEY)) continue;
+    const tabId = Number(key.slice(CATALOG_KEY.length));
+    if (!Number.isInteger(tabId)) continue;
+    const value = change && change.newValue;
+    if (!value || !value.status || value.status === 'running') continue;
+    void closeHarvestTab(tabId);
+  }
+});
+
 chrome.runtime.onInstalled.addListener((details) => {
   if (details.reason !== 'install') return;
   void chrome.tabs.create({ url: chrome.runtime.getURL(ONBOARDING_PATH) });
@@ -367,6 +630,9 @@ const PAGE_ONLY_MESSAGES = new Set([
   'sidesavant:history-upsert',
   'sidesavant:history-delete',
   'sidesavant:history-clear',
+  'sidesavant:harvest-start',
+  'sidesavant:harvest-stop',
+  'sidesavant:harvest-pause',
 ]);
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -383,6 +649,28 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (PAGE_ONLY_MESSAGES.has(message.type) && !senderIsExtensionPage(sender)) {
     sendResponse({ ok: false, error: 'forbidden' });
     return;
+  }
+
+  if (message.type === 'sidesavant:harvest-start') {
+    const panelTabId = sender.tab ? sender.tab.id : null;
+    startHarvest(message.payload, panelTabId)
+      .then((result) => sendResponse(result))
+      .catch(() => sendResponse({ ok: false, error: 'failed' }));
+    return true;
+  }
+
+  if (message.type === 'sidesavant:harvest-stop') {
+    stopHarvest(message.payload)
+      .then((result) => sendResponse(result))
+      .catch(() => sendResponse({ ok: false, error: 'failed' }));
+    return true;
+  }
+
+  if (message.type === 'sidesavant:harvest-pause') {
+    pauseHarvest(message.payload)
+      .then((result) => sendResponse(result))
+      .catch(() => sendResponse({ ok: false, error: 'failed' }));
+    return true;
   }
 
   if (message.type === 'sidesavant:whoami') {
@@ -506,24 +794,54 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // The Stack manifest (session), catalog run and stop flag (local), and the
 // tab's IndexedDB documents are per-tab too, so they go with the tab.
 chrome.tabs.onRemoved.addListener((tabId) => {
+  void cleanupClosedTab(tabId);
+});
+
+async function cleanupClosedTab(tabId) {
+  const harvest = await takeHarvestTab(tabId);
   try {
     chrome.storage.session.remove([
       'sidesavant:chat:' + tabId,
       'sidesavant:draft:' + tabId,
       'sidesavant:stack:' + tabId,
     ]).catch(() => {});
-    chrome.storage.local.remove([
-      'sidesavant:attachments:' + tabId,
-      'sidesavant:mount:' + tabId,
-      'sidesavant:task:' + tabId,
-      'sidesavant:catalog:' + tabId,
-      'sidesavant:catalog-stop:' + tabId,
-    ]).catch(() => {});
+  } catch (_) {
+    /* storage went away */
+  }
+  const localKeys = [
+    'sidesavant:attachments:' + tabId,
+    'sidesavant:mount:' + tabId,
+    'sidesavant:task:' + tabId,
+    'sidesavant:catalog-stop:' + tabId,
+    'sidesavant:catalog-pause:' + tabId,
+  ];
+  if (harvest) {
+    // The panel is in another tab and still has to consume the pages: keep the
+    // run record (the boot sweep expires it after a day). A run whose tab
+    // vanished while it was still going is closed honestly instead.
+    try {
+      const key = 'sidesavant:catalog:' + tabId;
+      const run = await localGet(key);
+      if (run && run.status === 'running') {
+        run.status = 'stopped';
+        run.reason = 'tab-closed';
+        run.nextUrl = '';
+        run.updatedAt = Date.now();
+        await localSet(key, run);
+      }
+    } catch (_) {
+      /* no record */
+    }
+  } else {
+    localKeys.push('sidesavant:catalog:' + tabId);
+  }
+  try {
+    chrome.storage.local.remove(localKeys).catch(() => {});
   } catch (_) {
     /* storage went away */
   }
   void purgeStackDocuments(tabId);
-});
+}
 
 // ── Boot sweep ───────────────────────────────────────────────────────────
 //
@@ -545,8 +863,9 @@ const PER_TAB_PREFIXES = [
   'sidesavant:task:',
   'sidesavant:catalog:',
   'sidesavant:catalog-stop:',
+  'sidesavant:catalog-pause:',
 ];
-const CATALOG_PREFIXES = ['sidesavant:catalog:', 'sidesavant:catalog-stop:'];
+const CATALOG_PREFIXES = ['sidesavant:catalog:', 'sidesavant:catalog-stop:', 'sidesavant:catalog-pause:'];
 const CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 function perTabKey(key) {
@@ -560,6 +879,7 @@ function perTabKey(key) {
       // are not tab ids and are left to their panel.
       numeric: Number.isInteger(tabId) && tabId >= 0,
       catalog: CATALOG_PREFIXES.some((catalogPrefix) => key.startsWith(catalogPrefix)),
+      catalogRecord: key.startsWith('sidesavant:catalog:'),
     };
   }
   return null;
@@ -593,7 +913,11 @@ async function sweepPerTabKeys() {
         const dead = entry.numeric && !live.has(String(entry.tabId));
         const at = recordTime(value);
         const expired = entry.catalog && at > 0 && now - at > CATALOG_MAX_AGE_MS;
-        if (dead || expired) stale.push(key);
+        // A finished run record from a closed harvest tab is kept until the
+        // panel consumes its pages; the day-old expiry is the backstop.
+        const keepForPanel = entry.catalogRecord && value && typeof value === 'object'
+          && value.status && value.status !== 'running';
+        if ((dead && !keepForPanel) || expired) stale.push(key);
       }
       if (stale.length) await area.remove(stale);
     } catch (_) {

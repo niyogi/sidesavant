@@ -6,6 +6,7 @@
   "description": "A page-side assistant powered by SubQ Savant. Chat with any page, strip the clutter, and keep a separate conversation on every tab.",
   "permissions": [
     "storage",
+    "unlimitedStorage",
     "activeTab",
     "scripting"
   ],

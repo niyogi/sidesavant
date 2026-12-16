@@ -246,6 +246,12 @@
     });
   }
 
+  // Every document of one stack. withText:false is for callers that only need
+  // to know which sources are still stored (panel.js marks manifest entries
+  // whose text vanished). IDB cannot project fields: reading a record through a
+  // cursor deserializes its whole text, so that path reads the byStack index
+  // keys instead (keys are 'stackId:sourceId') and reports identity metadata
+  // only. URL, title and chars come from the manifest, not from here.
   function listByStack(stackId, options) {
     const id = asText(stackId);
     if (!id) return Promise.resolve([]);
@@ -257,18 +263,30 @@
         try {
           const transaction = db.transaction(STORE_NAME, 'readonly');
           const index = transaction.objectStore(STORE_NAME).index(INDEX_STACK);
+          if (!withText) {
+            const request = index.getAllKeys(id);
+            request.onsuccess = () => {
+              for (const rawKey of request.result || []) {
+                const key = asText(rawKey);
+                const split = key.indexOf(':');
+                out.push({
+                  key,
+                  stackId: split < 0 ? key : key.slice(0, split),
+                  sourceId: split < 0 ? '' : key.slice(split + 1),
+                });
+              }
+            };
+            request.onerror = () => {};
+            transaction.oncomplete = () => resolve(out);
+            transaction.onerror = () => resolve(out);
+            transaction.onabort = () => resolve(out);
+            return;
+          }
           const request = index.openCursor(id);
           request.onsuccess = () => {
             const cursor = request.result;
             if (!cursor) return;
-            const value = cursor.value;
-            if (withText || !value) {
-              out.push(value);
-            } else {
-              const meta = { ...value };
-              delete meta.text;
-              out.push(meta);
-            }
+            out.push(cursor.value);
             cursor.continue();
           };
           request.onerror = () => {};
@@ -444,6 +462,11 @@
         }
       }
     }
+
+    // Nothing can be purged when this is not a fresh epoch and every manifest
+    // belongs to it: the scan would open a readwrite cursor over every
+    // document, deserializing each source's full text, only to keep them all.
+    if (!fresh && staleOwners.size === 0) return { epoch, fresh, removed: 0 };
 
     const removed = await scanDocuments((document) => {
       const owner = asText(document.ownerTab);

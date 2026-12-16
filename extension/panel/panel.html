@@ -366,18 +366,19 @@
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7"/><path d="M13.4 2.2v3.1h-3.1"/></svg>
         </button>
       </div>
+      <div class="stack-progress" id="stack-progress" hidden>
+        <div class="stack-progress-head">
+          <p class="stack-progress-title" id="stack-progress-title" aria-live="polite" aria-atomic="true">Reading sources…</p>
+          <button class="ghost-btn stack-progress-stop" id="stack-progress-stop" type="button">Stop</button>
+        </div>
+        <div class="stack-progress-bar"><span id="stack-progress-fill"></span></div>
+        <ul class="stack-progress-list" id="stack-progress-list"></ul>
+        <p class="stack-progress-foot" id="stack-progress-foot">Text is extracted in each tab, trimmed to the budget, and stored on this device. Nothing is sent until you ask.</p>
+      </div>
       <div class="stack-tabs" id="stack-tabs" role="group" aria-label="Open tabs"></div>
       <p class="stack-note" id="stack-note" role="status"></p>
       <div class="stack-sheet-foot">
         <button class="primary-btn" id="stack-add" type="button">Add to stack</button>
-      </div>
-      <div class="stack-progress" id="stack-progress" hidden>
-        <div class="stack-progress-card">
-          <p class="stack-progress-title" id="stack-progress-title" aria-live="polite" aria-atomic="true">Reading sources…</p>
-          <div class="stack-progress-bar"><span id="stack-progress-fill"></span></div>
-          <ul class="stack-progress-list" id="stack-progress-list"></ul>
-          <p class="stack-progress-foot" id="stack-progress-foot">Text is extracted in each tab, trimmed to the budget, and stored on this device. Nothing is sent until you ask.</p>
-        </div>
       </div>
       <div class="confirm" id="reload-confirm" hidden role="alertdialog" aria-labelledby="reload-title">
         <p class="confirm-title" id="reload-title">Reload tabs?</p>
@@ -408,6 +409,7 @@
       <div class="harvest-progress" id="harvest-progress" role="status" aria-live="polite"></div>
       <div class="harvest-actions">
         <button class="primary-btn" id="harvest-start" type="button">Start harvesting</button>
+        <button class="ghost-btn harvest-pause" id="harvest-pause" type="button" aria-pressed="false">Pause</button>
         <button class="ghost-btn harvest-stop" id="harvest-stop" type="button">Stop</button>
       </div>
     </div>
