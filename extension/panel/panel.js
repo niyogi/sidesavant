@@ -78,6 +78,7 @@
     historyClose: $('history-close'),
     historyList: $('history-list'),
     historyEmpty: $('history-empty'),
+    historyClear: $('history-clear'),
     newChat: $('new-chat'),
     newChatTop: $('new-chat-top'),
     apiKey: $('api-key'),
@@ -92,6 +93,9 @@
     excludeInput: $('exclude-input'),
     excludeAdd: $('exclude-add'),
     excludeChips: $('exclude-chips'),
+    budgetPresets: $('budget-presets'),
+    budgetValue: $('budget-value'),
+    budgetStatus: $('budget-status'),
     toastWrap: $('toast-wrap'),
     srStatus: $('sr-status'),
     // Stack tray
@@ -99,6 +103,10 @@
     stackHead: $('stack-head'),
     stackTotal: $('stack-total'),
     stackClear: $('stack-clear'),
+    clearConfirm: $('clear-confirm'),
+    clearCopy: $('clear-copy'),
+    clearCancel: $('clear-cancel'),
+    clearGo: $('clear-go'),
     stackList: $('stack-list'),
     stackEmpty: $('stack-empty'),
     stackCallout: $('stack-callout'),
@@ -182,6 +190,7 @@
     readProgress: [],
     reloadOpen: false,
     reloadTargets: [],
+    clearOpen: false,
     harvest: null,
     harvestMode: 'items',
     harvestOpen: false,
@@ -603,7 +612,10 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.textContent = actionLabel;
-      btn.addEventListener('click', onAction);
+      btn.addEventListener('click', () => {
+        btn.disabled = true;
+        onAction();
+      });
       card.appendChild(btn);
     }
     els.messages.appendChild(card);
@@ -716,6 +728,7 @@
     state.settingsOpen = true;
     void loadKeyIntoInput();
     void loadPrefs();
+    renderBudget();
     setTimeout(() => els.apiKey.focus(), 260);
   }
 
@@ -961,11 +974,55 @@
     });
   }
 
+  // The worker owns the archive, so deletes go through it too. Both fields of
+  // the id are sent so the message shape stays { id } either way.
+  function historyRequest(message) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(message, (response) => {
+          void chrome.runtime.lastError;
+          resolve(response || null);
+        });
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
+  async function deleteHistoryRecord(id) {
+    if (!id) return;
+    const before = state.history || [];
+    const index = before.findIndex((record) => record.id === id);
+    const response = await historyRequest({ type: 'sidesavant:history-delete', id, payload: { id } });
+    if (response && Array.isArray(response.list)) state.history = response.list;
+    else state.history = before.filter((record) => record.id !== id);
+    renderHistory();
+    toast('Conversation deleted from history.');
+    if (state.historyOpen) {
+      const deletes = els.historyList.querySelectorAll('.history-delete');
+      const next = deletes[Math.min(Math.max(index, 0), deletes.length - 1)];
+      try { (next || els.historyClose).focus(); } catch (_) { /* noop */ }
+    }
+  }
+
+  async function clearHistory() {
+    if (!(state.history || []).length) return;
+    const response = await historyRequest({ type: 'sidesavant:history-clear' });
+    if (response && Array.isArray(response.list)) state.history = response.list;
+    else state.history = [];
+    renderHistory();
+    toast('History cleared.');
+    try { els.historyClose.focus(); } catch (_) { /* noop */ }
+  }
+
   function renderHistory() {
     els.historyList.textContent = '';
     const list = state.history || [];
     els.historyEmpty.hidden = list.length > 0;
+    if (els.historyClear) els.historyClear.disabled = list.length === 0;
     for (const record of list) {
+      const row = document.createElement('div');
+      row.className = 'history-row';
       const item = document.createElement('button');
       item.type = 'button';
       item.className = 'history-item' + (record.id === state.conversationId ? ' current' : '');
@@ -994,8 +1051,32 @@
 
       item.append(title, meta);
       item.addEventListener('click', () => { void recallConversation(record.id); });
-      els.historyList.appendChild(item);
+
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'history-delete';
+      remove.textContent = '×';
+      remove.title = 'Delete from history';
+      remove.setAttribute('aria-label', 'Delete ' + (record.title || 'conversation') + ' from history');
+      remove.addEventListener('click', () => { void deleteHistoryRecord(record.id); });
+
+      row.append(item, remove);
+      els.historyList.appendChild(row);
     }
+  }
+
+  // Cheap identity check so a storage echo (the worker writing what this panel
+  // just deleted) does not rebuild the list and steal focus from it.
+  function sameHistory(left, right) {
+    const a = Array.isArray(left) ? left : [];
+    const b = Array.isArray(right) ? right : [];
+    if (a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index += 1) {
+      if (a[index].id !== b[index].id
+        || a[index].updatedAt !== b[index].updatedAt
+        || a[index].title !== b[index].title) return false;
+    }
+    return true;
   }
 
   function openHistory() {
@@ -1405,10 +1486,21 @@
     return false;
   }
 
-  function handleError(error, fallbackTitle) {
+  // Transient means asking again can plausibly work: a rate limit, a server
+  // error, a timeout, or the network being gone. Auth and bad requests are not.
+  function isTransientError(error) {
+    if (!error) return false;
+    if (error.name === 'TimeoutError') return true;
+    const status = Number(error.status) || 0;
+    return status === 0 || status === 429 || status >= 500;
+  }
+
+  function handleError(error, fallbackTitle, onRetry) {
     if (!error || error.name === 'AbortError') return;
+    const retry = isTransientError(error) && typeof onRetry === 'function' ? onRetry : null;
+    const retryLabel = retry ? 'Try again' : '';
     if (error.name === 'TimeoutError') {
-      addErrorCard(fallbackTitle, 'SubQ took too long to answer. Try again.');
+      addErrorCard(fallbackTitle, 'SubQ took too long to answer. Try again.', retryLabel, retry);
       return;
     }
     const status = error.status || 0;
@@ -1418,10 +1510,10 @@
       return;
     }
     if (status === 429) {
-      addErrorCard(fallbackTitle, 'SubQ is rate limiting this key. Give it a moment and try again.');
+      addErrorCard(fallbackTitle, 'SubQ is rate limiting this key. Give it a moment and try again.', retryLabel, retry);
       return;
     }
-    addErrorCard(fallbackTitle, error.message || 'Something went wrong.');
+    addErrorCard(fallbackTitle, error.message || 'Something went wrong.', retryLabel, retry);
   }
 
   async function send(rawText, options = {}) {
@@ -1555,7 +1647,9 @@
             hasSources ? () => { void dropSourceAndRetry(); } : null
           );
         } else {
-          handleError(error, 'The answer stopped short');
+          handleError(error, 'The answer stopped short', () => {
+            if (!state.busy && !state.sending) void streamReply();
+          });
         }
       }
     } finally {
@@ -1734,7 +1828,7 @@
         }
       });
     } catch (error) {
-      handleError(error, 'Could not strip ads');
+      handleError(error, 'Could not strip ads', () => { void stripAds(chip); });
     } finally {
       state.actionBusy = false;
       setChipBusy(chip, false);
@@ -1869,11 +1963,64 @@
 
   // Read the budget through here: a stored value (or an old default) is always
   // clamped to the model window, even when it was written before the check.
-  function budgetTokens() {
+  function clampBudget(value) {
     const fallback = contextConstant('DEFAULT_BUDGET_TOKENS', 1000000);
-    const value = Number(state.budgetTokens);
-    const budget = Number.isFinite(value) && value > 0 ? value : fallback;
-    return Math.max(1, Math.min(budget, maxBudgetTokens()));
+    const number = Number(value);
+    const budget = Number.isFinite(number) && number > 0 ? number : fallback;
+    return Math.max(1, Math.min(Math.round(budget), maxBudgetTokens()));
+  }
+
+  function budgetTokens() {
+    return clampBudget(state.budgetTokens);
+  }
+
+  let budgetStatusTimer = null;
+
+  function setBudgetStatus(text, isError) {
+    if (!els.budgetStatus) return;
+    els.budgetStatus.textContent = text;
+    els.budgetStatus.classList.toggle('error', Boolean(isError));
+    clearTimeout(budgetStatusTimer);
+    if (text) budgetStatusTimer = setTimeout(() => { els.budgetStatus.textContent = ''; }, 2200);
+  }
+
+  function budgetPresetValues() {
+    const max = maxBudgetTokens();
+    const values = [250000, 1000000, 2000000, max].filter((value) => value > 0 && value <= max);
+    values.push(max);
+    return Array.from(new Set(values)).sort((a, b) => a - b);
+  }
+
+  function renderBudget() {
+    if (!els.budgetPresets) return;
+    const current = budgetTokens();
+    const max = maxBudgetTokens();
+    if (els.budgetValue) {
+      els.budgetValue.textContent = formatTokens(current);
+      els.budgetValue.title = current.toLocaleString() + ' tokens of a '
+        + contextConstant('MODEL_CONTEXT_TOKENS', 4000000).toLocaleString() + '-token window';
+    }
+    els.budgetPresets.textContent = '';
+    for (const value of budgetPresetValues()) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'budget-preset';
+      button.dataset.budget = String(value);
+      button.textContent = value >= max ? 'Max' : formatTokens(value);
+      button.title = value.toLocaleString() + ' tokens';
+      button.setAttribute('aria-pressed', String(value === current));
+      button.addEventListener('click', () => { void applyBudget(value); });
+      els.budgetPresets.appendChild(button);
+    }
+  }
+
+  async function applyBudget(value) {
+    const next = clampBudget(value);
+    state.budgetTokens = next;
+    renderBudget();
+    updateContextMeter();
+    const ok = await storageSet('local', BUDGET_KEY, next);
+    setBudgetStatus(ok ? 'Saved.' : 'Could not save.', !ok);
   }
 
   function wordCount(text) {
@@ -2081,6 +2228,31 @@
         /* no run record */
       }
     });
+  }
+
+  // Clearing deletes the text of every source, harvested pages included, so a
+  // Stack with more than one source asks first. One source clears directly.
+  function openClearConfirm() {
+    if (!els.clearConfirm) return;
+    state.clearOpen = true;
+    const count = (state.stack.sources || []).length;
+    if (els.clearCopy) {
+      els.clearCopy.textContent = 'This removes all ' + count
+        + ' sources, harvested pages included, and deletes their text from this device.';
+    }
+    els.clearConfirm.hidden = false;
+    els.stackClear.setAttribute('aria-expanded', 'true');
+    try { els.clearCancel.focus(); } catch (_) { /* noop */ }
+  }
+
+  function closeClearConfirm(restoreFocus) {
+    if (!state.clearOpen) return;
+    state.clearOpen = false;
+    if (els.clearConfirm) els.clearConfirm.hidden = true;
+    els.stackClear.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) {
+      try { els.stackClear.focus(); } catch (_) { /* noop */ }
+    }
   }
 
   function stackStatusText(source) {
@@ -2486,11 +2658,14 @@
 
   // Reloading a tab throws away whatever is unsaved in it, so the user picks
   // the tabs instead of all of them going at once.
+  let reloadReturnFocus = null;
+
   function openReloadConfirm(failed) {
     const list = Array.isArray(failed) ? failed : [];
     if (!list.length || !els.reloadConfirm) return;
     state.reloadTargets = list;
     state.reloadOpen = true;
+    reloadReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     els.reloadList.textContent = '';
     for (const tab of list) {
       const row = document.createElement('label');
@@ -2512,14 +2687,23 @@
     const foot = els.stackAdd && els.stackAdd.closest('.stack-sheet-foot');
     if (foot) foot.hidden = true;
     updateReloadGo();
+    // The confirmation is a nested alertdialog: keyboard focus has to enter it,
+    // and Cancel is the safe first stop.
+    try { els.reloadCancel.focus(); } catch (_) { /* noop */ }
   }
 
-  function closeReloadConfirm() {
+  function closeReloadConfirm(restoreFocus) {
+    if (!state.reloadOpen) return;
     state.reloadOpen = false;
     state.reloadTargets = [];
     if (els.reloadConfirm) els.reloadConfirm.hidden = true;
     const foot = els.stackAdd && els.stackAdd.closest('.stack-sheet-foot');
     if (foot) foot.hidden = false;
+    const target = reloadReturnFocus;
+    reloadReturnFocus = null;
+    if (restoreFocus) {
+      try { (target && target.isConnected ? target : els.stackFilter).focus(); } catch (_) { /* noop */ }
+    }
   }
 
   async function confirmReload() {
@@ -2648,9 +2832,12 @@
     els.stackProgress.hidden = false;
     const list = state.readProgress || [];
     const settled = list.filter((item) => item.status !== 'queued' && item.status !== 'reading').length;
-    els.stackProgressTitle.textContent = settled === 0
+    const title = settled === 0
       ? 'Reading ' + list.length + ' source' + (list.length === 1 ? '' : 's') + '…'
       : settled + ' of ' + list.length + ' read';
+    // Only the title is a live region; do not re-announce an unchanged line
+    // when a per-tab detail repaints.
+    if (els.stackProgressTitle.textContent !== title) els.stackProgressTitle.textContent = title;
     els.stackProgressFill.style.width = Math.round((settled / Math.max(1, list.length)) * 100) + '%';
     els.stackProgressList.textContent = '';
     for (const item of list) {
@@ -2768,6 +2955,7 @@
     if (state.stackOpen) return;
     void dismissStackCallout();
     closeReloadConfirm();
+    closeClearConfirm(true);
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : els.stackHead;
     if (state.settingsOpen) closeSettings();
     if (state.historyOpen) closeHistory();
@@ -3367,27 +3555,34 @@
     els.contextFoot.textContent = foot.join(' ');
   }
 
-  function toggleContextPopover(force) {
+  function toggleContextPopover(force, options) {
     const open = force == null ? !state.contextOpen : Boolean(force);
+    const wasOpen = state.contextOpen;
     state.contextOpen = open;
     els.contextPopover.hidden = !open;
     els.contextMeter.setAttribute('aria-expanded', String(open));
-    if (open) renderContextMeter();
+    if (open) {
+      renderContextMeter();
+      // The popover is a dialog, not a menu: focus moves into it so the
+      // detail is reachable and announced, and returns to the meter on close.
+      try { els.contextPopover.focus({ preventScroll: true }); } catch (_) { /* noop */ }
+    } else if (wasOpen && (!options || options.restoreFocus !== false)) {
+      try { els.contextMeter.focus({ preventScroll: true }); } catch (_) { /* noop */ }
+    }
   }
 
-  function closeContextPopover() {
-    if (state.contextOpen) toggleContextPopover(false);
+  function closeContextPopover(options) {
+    if (state.contextOpen) toggleContextPopover(false, options);
   }
 
   async function initStack() {
     try {
       const saved = Number(await storageGet('local', BUDGET_KEY));
-      if (Number.isFinite(saved) && saved > 0) {
-        state.budgetTokens = Math.min(saved, maxBudgetTokens());
-      }
+      if (Number.isFinite(saved) && saved > 0) state.budgetTokens = clampBudget(saved);
     } catch (_) { /* default budget */ }
     await loadStack();
     renderStack();
+    renderBudget();
     renderHarvest();
     updateContextMeter();
     await initStackCallout();
@@ -3496,6 +3691,7 @@
   els.historyClose.addEventListener('click', closeHistory);
   els.historyBackdrop.addEventListener('click', closeHistory);
   els.newChat.addEventListener('click', () => { void newChat(); });
+  if (els.historyClear) els.historyClear.addEventListener('click', () => { void clearHistory(); });
   if (els.newChatTop) els.newChatTop.addEventListener('click', () => { void newChat(); });
 
   els.revealKey.addEventListener('click', () => {
@@ -3599,7 +3795,7 @@
   } catch (_) {
     /* tabs events unavailable */
   }
-  if (els.reloadCancel) els.reloadCancel.addEventListener('click', closeReloadConfirm);
+  if (els.reloadCancel) els.reloadCancel.addEventListener('click', () => closeReloadConfirm(true));
   if (els.reloadGo) els.reloadGo.addEventListener('click', () => { void confirmReload(); });
   if (els.stackCalloutOpen) {
     els.stackCalloutOpen.addEventListener('click', () => {
@@ -3612,7 +3808,25 @@
   }
   els.stackClose.addEventListener('click', closeStackSheet);
   els.stackBackdrop.addEventListener('click', closeStackSheet);
-  els.stackClear.addEventListener('click', () => { void clearStack(); });
+  els.stackClear.addEventListener('click', () => {
+    if (!(state.stack.sources || []).length) return;
+    if (state.clearOpen) {
+      closeClearConfirm(true);
+      return;
+    }
+    if (state.stack.sources.length > 1) {
+      openClearConfirm();
+      return;
+    }
+    void clearStack();
+  });
+  if (els.clearCancel) els.clearCancel.addEventListener('click', () => closeClearConfirm(true));
+  if (els.clearGo) {
+    els.clearGo.addEventListener('click', () => {
+      closeClearConfirm(false);
+      void clearStack();
+    });
+  }
   els.stackFilter.addEventListener('input', renderStackTabs);
   els.stackSelectAll.addEventListener('click', () => {
     const visible = filteredTabs().filter((tab) => tab.available === true);
@@ -3634,7 +3848,9 @@
   document.addEventListener('click', (event) => {
     if (!state.contextOpen) return;
     if (els.contextMeter.contains(event.target) || els.contextPopover.contains(event.target)) return;
-    closeContextPopover();
+    // The click already moved focus where the user wanted it; do not pull it
+    // back to the meter.
+    closeContextPopover({ restoreFocus: false });
   });
 
   trapTab(els.stackSheet, () => state.stackOpen);
@@ -3645,6 +3861,14 @@
     if (state.contextOpen) {
       event.preventDefault();
       closeContextPopover();
+    } else if (state.reloadOpen) {
+      // The reload confirmation is nested inside the Stack sheet: Escape
+      // closes the confirmation first, not the sheet around it.
+      event.preventDefault();
+      closeReloadConfirm(true);
+    } else if (state.clearOpen) {
+      event.preventDefault();
+      closeClearConfirm(true);
     } else if (state.settingsOpen) {
       event.preventDefault();
       closeSettings();
@@ -3692,9 +3916,23 @@
         else hideNotice();
       }
       if (Object.values(SideSavantPrefs.KEYS).some((key) => changes[key])) void loadPrefs();
+      if (changes[BUDGET_KEY]) {
+        const value = Number(changes[BUDGET_KEY].newValue);
+        const next = Number.isFinite(value) && value > 0
+          ? clampBudget(value)
+          : contextConstant('DEFAULT_BUDGET_TOKENS', 1000000);
+        if (next !== budgetTokens()) {
+          state.budgetTokens = next;
+          renderBudget();
+          updateContextMeter();
+        }
+      }
       if (changes[HISTORY_KEY]) {
-        state.history = Array.isArray(changes[HISTORY_KEY].newValue) ? changes[HISTORY_KEY].newValue : [];
-        if (state.historyOpen) renderHistory();
+        const next = Array.isArray(changes[HISTORY_KEY].newValue) ? changes[HISTORY_KEY].newValue : [];
+        if (!sameHistory(state.history, next)) {
+          state.history = next;
+          if (state.historyOpen) renderHistory();
+        }
       }
     });
   } catch (_) {

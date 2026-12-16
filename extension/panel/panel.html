@@ -60,7 +60,7 @@
           <span class="context-track" aria-hidden="true"><span class="context-bar" id="context-bar"></span></span>
           <span class="context-total" id="context-total">0</span>
         </button>
-        <div class="context-popover" id="context-popover" role="dialog" aria-label="Context budget" hidden>
+        <div class="context-popover" id="context-popover" role="dialog" aria-label="Context budget" tabindex="-1" hidden>
           <div class="context-list" id="context-list"></div>
           <div class="context-foot" id="context-foot"></div>
         </div>
@@ -182,7 +182,15 @@
           </svg>
           <span>Harvest</span>
         </button>
-        <button class="stack-mini" id="stack-clear" type="button" title="Clear the stack">Clear</button>
+        <button class="stack-mini" id="stack-clear" type="button" title="Clear the stack" aria-haspopup="dialog" aria-controls="clear-confirm" aria-expanded="false">Clear</button>
+      </div>
+      <div class="confirm stack-clear-confirm" id="clear-confirm" hidden role="alertdialog" aria-labelledby="clear-title" aria-describedby="clear-copy">
+        <p class="confirm-title" id="clear-title">Clear the Stack?</p>
+        <p class="confirm-copy" id="clear-copy">This removes every source, harvested pages included, and deletes their text from this device.</p>
+        <div class="confirm-actions">
+          <button class="ghost-btn" id="clear-cancel" type="button">Cancel</button>
+          <button class="primary-btn" id="clear-go" type="button">Clear all</button>
+        </div>
       </div>
       <div class="stack-callout" id="stack-callout" hidden>
         <p class="stack-callout-copy">Gather tabs here: open Stack, pick the tabs you want, then ask one question across all of them.</p>
@@ -286,6 +294,20 @@
 
       <div class="rule"></div>
 
+      <div class="budget-block">
+        <div class="prefs-head">
+          <span class="field-label" id="budget-title">Context budget</span>
+          <span class="prefs-status" id="budget-status" role="status"></span>
+        </div>
+        <p class="field-help" id="budget-help">How much of Savant's window the Stack may use. Lower keeps replies faster; the page and conversation always fit first.</p>
+        <div class="budget-row">
+          <div class="budget-presets" id="budget-presets" role="group" aria-labelledby="budget-title" aria-describedby="budget-help"></div>
+          <span class="budget-value" id="budget-value">1M</span>
+        </div>
+      </div>
+
+      <div class="rule"></div>
+
       <div class="model-block">
         <div class="model-row"><span>Conversation</span><span class="model-name">SubQ Savant <span class="model-version">1.4</span></span></div>
         <div class="model-row"><span>Quick actions</span><span class="model-name">SubQ Snap <span class="model-version">1.3</span></span></div>
@@ -319,7 +341,10 @@
         <p class="history-empty-sub">Conversations you have in this browser will collect here, ready to pick back up.</p>
       </div>
       <div class="history-foot">
-        <button class="primary-btn" id="new-chat" type="button">New chat</button>
+        <div class="history-foot-actions">
+          <button class="primary-btn" id="new-chat" type="button">New chat</button>
+          <button class="ghost-btn history-clear" id="history-clear" type="button">Clear history</button>
+        </div>
         <span class="history-note">Saved locally in this browser.</span>
       </div>
     </div>
@@ -346,9 +371,9 @@
       <div class="stack-sheet-foot">
         <button class="primary-btn" id="stack-add" type="button">Add to stack</button>
       </div>
-      <div class="stack-progress" id="stack-progress" hidden aria-live="polite">
+      <div class="stack-progress" id="stack-progress" hidden>
         <div class="stack-progress-card">
-          <p class="stack-progress-title" id="stack-progress-title">Reading sources…</p>
+          <p class="stack-progress-title" id="stack-progress-title" aria-live="polite" aria-atomic="true">Reading sources…</p>
           <div class="stack-progress-bar"><span id="stack-progress-fill"></span></div>
           <ul class="stack-progress-list" id="stack-progress-list"></ul>
           <p class="stack-progress-foot" id="stack-progress-foot">Text is extracted in each tab, trimmed to the budget, and stored on this device. Nothing is sent until you ask.</p>

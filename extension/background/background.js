@@ -228,13 +228,18 @@ function byteLength(text) {
 }
 
 // One writer for the archive. The chain serializes the async read-merge-write
-// so two panels saving at once cannot drop each other's records.
+// so two panels saving at once cannot drop each other's records, and the
+// delete handlers join the same chain so a deletion cannot race an upsert.
 let historyChain = Promise.resolve();
 
+function enqueueHistory(run) {
+  const next = historyChain.then(run, run);
+  historyChain = next;
+  return next;
+}
+
 function upsertHistory(record) {
-  const run = () => upsertHistoryNow(record);
-  historyChain = historyChain.then(run, run);
-  return historyChain;
+  return enqueueHistory(() => upsertHistoryNow(record));
 }
 
 async function upsertHistoryNow(record) {
@@ -260,6 +265,32 @@ async function upsertHistoryNow(record) {
   }
   const ok = await localSet(HISTORY_KEY, list);
   return { ok, list };
+}
+
+// Remove one archived conversation by its record id. An id that is not in the
+// archive is a no-op: the caller wanted it gone and it is gone.
+function deleteHistory(id) {
+  return enqueueHistory(() => deleteHistoryNow(id));
+}
+
+async function deleteHistoryNow(id) {
+  const stored = await localGet(HISTORY_KEY);
+  if (!Array.isArray(stored)) return { ok: true };
+  const list = stored.filter((item) => item && String(item.id) !== id);
+  if (list.length === stored.length) return { ok: true };
+  const ok = await localSet(HISTORY_KEY, list);
+  return ok ? { ok: true } : { ok: false, error: 'write-failed' };
+}
+
+// Drop the whole archive. Only the history key is touched: per-tab session
+// records, the Stack, and preferences are separate.
+function clearHistory() {
+  return enqueueHistory(() => clearHistoryNow());
+}
+
+async function clearHistoryNow() {
+  const ok = await localSet(HISTORY_KEY, []);
+  return ok ? { ok: true } : { ok: false, error: 'write-failed' };
 }
 
 async function openPanelOnTab(tabId) {
@@ -340,6 +371,8 @@ const PAGE_ONLY_MESSAGES = new Set([
   'sidesavant:tab-inject',
   'sidesavant:open-task-tab',
   'sidesavant:history-upsert',
+  'sidesavant:history-delete',
+  'sidesavant:history-clear',
 ]);
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -435,6 +468,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     upsertHistory(message.payload || {})
       .then((result) => sendResponse(result))
       .catch(() => sendResponse({ ok: false, list: [] }));
+    return true;
+  }
+
+  if (message.type === 'sidesavant:history-delete') {
+    const id = String((message.payload && message.payload.id) || '');
+    if (!id) {
+      sendResponse({ ok: false, error: 'missing-id' });
+      return;
+    }
+    deleteHistory(id)
+      .then((result) => sendResponse(result))
+      .catch(() => sendResponse({ ok: false, error: 'storage-failed' }));
+    return true;
+  }
+
+  if (message.type === 'sidesavant:history-clear') {
+    clearHistory()
+      .then((result) => sendResponse(result))
+      .catch(() => sendResponse({ ok: false, error: 'storage-failed' }));
     return true;
   }
 

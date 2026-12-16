@@ -7,6 +7,9 @@
   const MAX_ELEMENTS = 200;
   const MAX_STEPS = 24;
   const TASK_TTL_MS = 10 * 60 * 1000;
+  // How long after dispatch a pending action still counts as resumable. The
+  // panel and the content script must agree, or a slow navigation stalls.
+  const RESUME_RECENT_MS = 120000;
   const MAX_PLAN_FIELDS = 3;
 
   const KINDS = ['click', 'type', 'select', 'submit', 'navigate', 'scroll', 'ask', 'wait', 'finish', 'fail'];
@@ -229,6 +232,7 @@
     MAX_ELEMENTS,
     MAX_STEPS,
     TASK_TTL_MS,
+    RESUME_RECENT_MS,
     MAX_PLAN_FIELDS,
     KINDS,
     ELEMENT_KINDS,

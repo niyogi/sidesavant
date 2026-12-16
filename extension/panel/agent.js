@@ -1140,7 +1140,9 @@
       task.confirm = null;
       agentStatus = 'The confirmation was interrupted. Resume to try again.';
     }
-    const recent = Boolean(task.pending) && Date.now() - (Number(task.pending.dispatchedAt) || 0) < 120000;
+    // Same window the content script uses to decide a pending action is resumable.
+    const resumeRecentMs = Number(A.RESUME_RECENT_MS) || 120000;
+    const recent = Boolean(task.pending) && Date.now() - (Number(task.pending.dispatchedAt) || 0) < resumeRecentMs;
     if ((task.status === 'navigating' || task.status === 'running') && !recent) {
       task.status = 'paused';
       agentStatus = 'A previous step was interrupted. Resume to continue.';

@@ -1206,7 +1206,9 @@
         try { chrome.storage.local.remove(key); } catch (_) { /* noop */ }
         return;
       }
-      const recent = task.pending && Date.now() - (Number(task.pending.dispatchedAt) || 0) < 20000;
+      // Same window the panel uses to decide a pending action is resumable.
+      const resumeRecentMs = Number(SideSavantActions.RESUME_RECENT_MS) || 120000;
+      const recent = task.pending && Date.now() - (Number(task.pending.dispatchedAt) || 0) < resumeRecentMs;
       if (!recent) return;
       show();
     };
