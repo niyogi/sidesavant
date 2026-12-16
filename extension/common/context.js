@@ -57,6 +57,19 @@
     return String(Math.round(number));
   }
 
+  // Cheap content identity: FNV-1a over UTF-16 code units, then the length in
+  // base 36. The catalog dedupe and the Stack both key on this string, so its
+  // output must stay byte-identical wherever it is called from.
+  function textHash(text) {
+    const source = String(text || '');
+    let hash = 0x811c9dc5;
+    for (let index = 0; index < source.length; index += 1) {
+      hash ^= source.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return hash.toString(16) + '-' + source.length.toString(36);
+  }
+
   // Give `amount` characters to items that still have unmet need, split by
   // weight * need. Items carrying a short need take only what they can hold and
   // the rest flows to the others on the next pass.
@@ -289,6 +302,7 @@
     CONTEXT_WAIT_MS,
     estimateTokens,
     formatTokens,
+    textHash,
     allocate,
     trimBlocks,
   };

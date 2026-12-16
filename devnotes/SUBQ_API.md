@@ -136,7 +136,9 @@ Two paths:
    - Lines that do not start with `data:` are ignored.
    - `payload` is `line.slice(5).trim()`; empty payloads and `[DONE]` are ignored.
    - Lines that are not valid JSON are skipped silently.
-   - Only `event.choices[0].delta` is read.
+   - Only `event.choices[0]` is read: its `finish_reason` and `delta`.
+   - `finish_reason` is kept whenever a chunk carries it (often the final
+     chunk, with no delta); `panel.js` treats `'length'` as a cut-off answer.
 
      ```js
      if (delta.reasoning && onReasoning) onReasoning(delta.reasoning);
@@ -146,7 +148,7 @@ Two paths:
      }
      ```
 
-   - Returns `{ text: full }`.
+   - Returns `{ text: full, finishReason }`.
 
    Example wire data:
 
@@ -168,7 +170,7 @@ Two paths:
    ```
 
    If text is present it is delivered once through `onDelta`, and
-   `{ text }` is returned.
+   `{ text, finishReason }` is returned (`choices[0].finish_reason`, or `''`).
 
 ### Reasoning deltas
 

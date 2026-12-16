@@ -300,25 +300,18 @@ async function openPanelOnTab(tabId) {
     return;
   } catch (_) {
     // No content script yet (a tab that was already open when the extension
-    // was installed or reloaded). Inject on demand, then toggle. Mirror the
-    // manifest's content-script list so content.js always sees its modules.
+    // was installed or reloaded). Inject on demand, then toggle. injectContent
+    // uses the one CONTENT_FILES list, so a module added later cannot be
+    // missing from this toolbar/command path.
   }
+  const injected = await injectContent(tabId);
+  // Restricted page (chrome://, the Web Store, a PDF viewer, ...). Nothing
+  // useful to say in the toolbar; stay quiet.
+  if (!injected.ok) return;
   try {
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      files: [
-        'common/prefs.js',
-        'common/ads.js',
-        'common/actions.js',
-        'common/context.js',
-        'common/crawl.js',
-        'content/content.js',
-      ],
-    });
     await chrome.tabs.sendMessage(tabId, { type: 'sidesavant:toggle' });
   } catch (_) {
-    // Restricted page (chrome://, the Web Store, a PDF viewer, ...). Nothing
-    // useful to say in the toolbar; stay quiet.
+    /* the page went away between injection and toggle */
   }
 }
 
@@ -367,6 +360,7 @@ function senderIsExtensionPage(sender) {
 }
 
 const PAGE_ONLY_MESSAGES = new Set([
+  'sidesavant:tabs-list',
   'sidesavant:tab-read',
   'sidesavant:tab-inject',
   'sidesavant:open-task-tab',

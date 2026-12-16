@@ -9,7 +9,7 @@ The split of responsibility is deliberate and is stated at the top of `extension
 
 > The content script is the only thing that reads or changes the page's DOM; the panel is an extension page and makes the SubQ API calls itself.
 
-The content script is injected into every `http(s)` page (`manifest.json`, `all_frames: false`). It owns the DOM, the ad-candidate map, and the record of hidden elements. The panel (`extension/panel/panel.js`) owns the conversation, the SubQ client (`extension/panel/api.js`), and the UI.
+The content script is injected into every `http(s)` and `file://` page (`manifest.json`, `all_frames: false`; file pages need the user's file access). It owns the DOM, the ad-candidate map, and the record of hidden elements. The panel (`extension/panel/panel.js`) owns the conversation, the SubQ client (`extension/panel/api.js`), and the UI.
 
 Messages between them go over `window.postMessage` on channel `sidesavant`:
 
@@ -39,37 +39,27 @@ The selection is read at request time, so it reflects whatever is selected when 
 
 ### `readableText()`
 
-`extension/content/content.js:99`. It walks the **live DOM** rather than parsing HTML, so computed visibility is honest.
+`extension/content/content.js`. It walks the **live DOM** rather than parsing HTML, so computed visibility is honest.
 
-**Root choice.** It takes the first `main, article, [role="main"]` element, but only if that element's `innerText` has more than **400** trimmed characters. Otherwise it walks `document.body`. This is a preference, not a guarantee: a short `main` beside a long article will be ignored, while a large `main` that omits comments or sidebars will be used exclusively.
+**Root.** It always walks `document.body`. Nodes inside `main, article, [role="main"]` are tracked and get a scoring bonus, but no subtree is preferred: a short `main` beside a long article cannot hide the rest of the page.
 
-**Walk.** A depth-first recursion over child nodes:
+**Walk.** A depth-first recursion that emits structured blocks:
 
-- Text nodes are whitespace-collapsed (`\s+` → one space), trimmed, and pushed if non-empty.
-- Only element nodes are visited; the element counter `visited` stops the walk after roughly **60,000** elements (`LIMIT = 60000`).
+- Text nodes are whitespace-collapsed (`\s+` → one space), trimmed, and kept if non-empty.
+- Only element nodes are visited; the walk stops after roughly **60,000** elements.
 - `SKIP_TAGS` are dropped with their entire subtree:
   `SCRIPT, STYLE, NOSCRIPT, TEMPLATE, SVG, CANVAS, IFRAME, VIDEO, AUDIO, INPUT, BUTTON, SELECT, TEXTAREA, LINK, META`.
-- `aria-hidden="true"` subtrees are dropped.
-- The SideSavant host element itself is dropped.
+- `aria-hidden="true"` subtrees and the SideSavant host element are dropped.
 - `getComputedStyle(el)` is checked: `display: none`, `visibility: hidden`, or `opacity` exactly `0` drops the subtree. If `getComputedStyle` throws, the element is still traversed.
-- Block boundaries are preserved: if the tag matches `BLOCK_TAGS` (paragraphs, sections, lists, headings, tables, form elements, `HR`, etc. — `extension/content/content.js:97`), a `'\n'` is pushed before and after the children.
+- Blocks keep a little structure: `#`/`##` headings, `- ` list items, `| a | b |` table rows, fenced `pre`, and `[image: alt]` for images.
+- Boilerplate regions (`nav, header, footer, aside, …`) are kept in a separate bucket that loses budget first, not discarded.
 
-**Output and caps.** The pushed fragments are joined with spaces, then normalized:
-
-```js
-.replace(/[ \t]+/g, ' ')
-.replace(/ ?\n ?/g, '\n')
-.replace(/\n{3,}/g, '\n\n')
-.trim()
-.slice(0, MAX_CONTEXT_CHARS)   // 120,000
-```
-
-The walk also aborts early once accumulated characters exceed `120,000 * 1.2` (144,000); the final slice enforces the 120,000 cap. `contextPayload()` reports `stats = { chars, words, truncated }`, where `truncated` is `text.length >= 120000` (so a page exactly at the cap is reported as truncated). `MAX_CONTEXT_CHARS` is defined at `extension/content/content.js:26`.
+**Output and caps.** Blocks are scored (`len - 1.5 * linkChars - boilerplatePenalty + mainBonus`); while the total is over the cap, the lowest-scoring blocks are dropped (boilerplate first) and the survivors keep document order. The joined text is then hard-sliced to `MAX_CONTEXT_CHARS`, which is `PER_SOURCE_MAX_CHARS` (**1,000,000**) from `common/context.js`: one page may use the whole per-source budget. `contextPayload()` reports `stats = { chars, words, blocks, kept, dropped, truncated, reason, elapsedMs }`. `truncated` is computed from real cuts - blocks dropped, text sliced, or the walk's time/element box hit - never from `text.length >= cap`. `reason` is `'time'`, `'elements'`, `'budget'`, or empty. The full contract is in [STACK.md](STACK.md#extraction-contract-contentcontentjs).
 
 ### How the panel uses the context
 
 - On boot, the panel requests `page:context` itself (`ensureContext`) and caches it for 2.5 s.
-- Every chat send calls `ensureContext()` (`extension/panel/panel.js:629`), which requests a fresh `page:context` with an **8 s** timeout (`CONTEXT_WAIT_MS`) and falls back to the last cached `state.page` if the host does not answer.
+- Every chat send calls `ensureContext()` (`extension/panel/panel.js:629`), which requests a fresh `page:context` with the shared **20 s** timeout (`CONTEXT_WAIT_MS`) and falls back to the last cached `state.page` if the host does not answer.
 - `addContextMessage(page)` (`extension/panel/panel.js:614`) turns the payload into a **hidden user message** whose `apiContent` is built by `pageContextContent()`: URL, title, description, up to 20 headings, then the text inside `<page_text> … </page_text>`.
 - It de-duplicates by `url|title|text.length|selection.length` (`lastContextKey`), so the same page is not re-sent on every turn. Because the key uses lengths, a page whose text changed but kept the same length is treated as unchanged.
 - Hidden context messages are not rendered, but they are part of `buildApiMessages()` and are persisted with the session (the last two hidden messages are kept by `messagesToKeep()`).
@@ -79,7 +69,7 @@ The walk also aborts early once accumulated characters exceed `120,000 * 1.2` (1
 
 The **Ask selection** chip (`#selection-chip`, `data-action="selection"`) calls `askSelection()` (`extension/panel/panel.js:1024`):
 
-1. It requests a fresh `page:context` (8 s timeout), falling back to `state.page`.
+1. It requests a fresh `page:context` (20 s timeout), falling back to `state.page`.
 2. If `page.meta.selection` is empty it toasts "Select some text on the page first." and does nothing else.
 3. Otherwise it pre-fills the composer with:
 
@@ -301,12 +291,11 @@ The two preference switches in `common/prefs.js` turn the manual actions into op
 
 ### Page context
 
-- **Root preference can omit content.** A `main`/`article` over 400 characters is used exclusively; the rest of the document is not appended.
-- **Hard caps.** 120,000 characters of text, roughly 60,000 visited elements, and 20,000 characters of selection. There is no truncation marker inside the text; only `stats.truncated` tells the panel.
+- **Hard caps.** 1,000,000 characters of text (`PER_SOURCE_MAX_CHARS`), roughly 60,000 visited elements, a ~2 s walk, and 20,000 characters of selection. Whole low-scoring blocks are dropped first; if the total is still over, the text is sliced at the cap. There is no truncation marker inside the text; only `stats.truncated` and `stats.reason` tell the panel.
 - **Visibility is style-only.** Elements clipped, moved off-screen, or hidden with `content-visibility` are still included. Conversely, `opacity: 0` and `visibility: hidden` subtrees are dropped even if they contain meaningful text.
-- **Skipped content.** Form controls, buttons, media, SVG/canvas, iframes, script/style, `aria-hidden="true"` regions, and shadow DOM are not read. Image `alt` text is not included in page text.
+- **Skipped content.** Form controls, buttons, media, SVG/canvas, iframes, script/style, `aria-hidden="true"` regions, and shadow DOM are not read. Image `alt` text is kept as `[image: alt]`.
 - **Snapshot semantics.** Lazy-loaded or infinite-scroll content that is not in the DOM yet is missing. The walk reflects the page at request time.
-- **Stale fallback.** If the 8 s context request times out, the panel reuses `state.page`; if that is also absent, the question is sent with no page context.
+- **Stale fallback.** If the 20 s context request times out, the panel reuses `state.page`; if that is also absent, the question is sent with no page context.
 - **Dedupe by length.** `url|title|text.length` means a same-length edit to the page is not re-sent.
 - **Selection is manual.** The selection action only pre-fills the composer; it never sends. The selection may be stale by the time the user sends.
 - **Untrusted page text.** Page text is placed in a hidden user message inside `<page_text>` tags, but it is not sanitized or treated as untrusted instructions. A page that contains prompt-injection text is passed to the model as-is.

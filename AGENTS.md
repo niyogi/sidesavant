@@ -64,18 +64,31 @@ Ownership is split three ways:
 
 ## Local data
 
-All in `chrome.storage`, nothing on a server:
+Everything is local: `chrome.storage` plus one IndexedDB database, nothing on a
+server.
 
+- IndexedDB: database `sidesavant` v1, store `documents` - the text of every
+  Stack source, with `byOwner` and `byStack` indexes. Source text never enters
+  the chat or history records.
 - `local`: `sidesavant:apiKey`, `sidesavant:panelWidth`,
   `sidesavant:attachments:<tabId>`, `sidesavant:history` (archived
   conversations for the history sheet), `sidesavant:mount:<mountId>` (the
   boot-time token check), `sidesavant:task:<tabId>` (the live browser-use
-  task), `sidesavant:profile` (non-sensitive form answers), and the
-  preference keys `sidesavant:autoHideAds`, `sidesavant:autoLegalSummary`,
-  `sidesavant:excludedDomains`, `sidesavant:prefsSurveyed`
+  task), `sidesavant:catalog:<tabId>` / `sidesavant:catalog-stop:<tabId>`
+  (the harvest run record and its stop flag), `sidesavant:actvalue:<ref>` (a
+  typed value in transit, deleted on read), `sidesavant:contextBudget` (the
+  Stack budget), `sidesavant:stackCalloutSeen` (the first-run Stack callout
+  was dismissed), and the preference keys `sidesavant:autoHideAds`,
+  `sidesavant:autoLegalSummary`, `sidesavant:excludedDomains`,
+  `sidesavant:prefsSurveyed`
 - `session`: `sidesavant:chat:<tabId>` (includes a conversation id so history
-  recall survives navigation), `sidesavant:draft:<tabId>`
-- `background.js` removes the per-tab keys on `tabs.onRemoved`.
+  recall survives navigation), `sidesavant:draft:<tabId>`,
+  `sidesavant:stack:<tabId>` (the Stack manifest; text lives in IndexedDB),
+  `sidesavant:epoch` (sweeps old IndexedDB records after a restart),
+  `sidesavant:harvestSeen:<tabId>` (the harvest watermark)
+- `background.js` removes the per-tab keys on `tabs.onRemoved`. An older
+  build's `sidesavant:profile` key is deleted on boot; question answers are no
+  longer saved.
 
 The product claim is deliberate and must stay true: fully local, no tracking,
 and the only network endpoint is `api.subq.ai`.
@@ -137,9 +150,9 @@ The agent in `panel/agent.js` operates the page with a strict split:
 
 Hard rules: one work lane (no chat send while the agent runs, no agent while a
 reply streams); never put field values into planner messages or the persisted
-task (non-sensitive answers go to `sidesavant:profile`, sensitive ones stay in
-memory and are relayed to the executor through a short-lived
-`sidesavant:actvalue:<ref>` key deleted on read); risky or non-search submit
+task (answers are used for the current task only and are relayed to the
+executor through a short-lived `sidesavant:actvalue:<ref>` key deleted on
+read); risky or non-search submit
 actions require the confirmation card; pending actions are never replayed
 blindly after navigation; auto-resume only for an agent-caused navigation with
 step/resume/no-progress caps, and a cross-site goal that *begins* with a

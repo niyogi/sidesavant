@@ -503,7 +503,8 @@
   // ── Stack lifecycle ─────────────────────────────────────────────────────
 
   // Drop a stack completely: its documents (by owner and by stack id) and the
-  // session manifest. Used on tab close and when the user clears the Stack.
+  // session manifest. Used when the user clears the Stack; tab-close cleanup
+  // belongs to background.js, which removes the per-tab keys directly.
   async function pruneStack(tabId) {
     const manifest = await readManifest(tabId);
     const byOwner = await deleteByOwner(tabId);

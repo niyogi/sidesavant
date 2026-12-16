@@ -16,9 +16,15 @@ with a lower default budget because latency, not price, is the real cost.
 | `MODEL_CONTEXT_TOKENS` | `4000000` | hard ceiling, Savant 1.4 |
 | `DEFAULT_BUDGET_TOKENS` | `1000000` | soft default, settings-overridable |
 | `CHARS_PER_TOKEN` | `4` | estimator baseline, ASCII |
+| `NON_ASCII_TOKENS` | `1` | token charged per non-ASCII code unit |
 | `PER_SOURCE_MAX_CHARS` | `1000000` | one page/file cannot exceed this |
 | `MIN_SHARE` | `0.08` | floor per source before surplus redistribution |
 | `CONTEXT_WAIT_MS` | `20000` | fan-out request timeout |
+
+`estimateTokens()` keeps the ASCII baseline but charges every non-ASCII code
+unit a full token (`NON_ASCII_TOKENS`): CJK text and emoji tokenize far denser
+than four characters per token, so the plain character count would undercount
+them.
 
 ## Modules and ownership
 
@@ -84,6 +90,7 @@ carries the mount token; panel → host carries none (page can listen).
 | host → panel | `page:stack-text` | `{ url, title, text, chars, words, truncated, reason }` |
 | panel → host | `catalog:start` | `{ runId, mode: 'pages' \| 'items', maxPages }` |
 | panel → host | `catalog:stop` | `{ runId }` |
+| panel → host | `catalog:trim` | `{ runId, count }` |
 | panel → host | `catalog:status` | `{}` |
 | host → panel | `catalog:status` | `{ run }` |
 | host → panel | `catalog:progress` | `{ runId, status, pagesDone, queue, currentUrl, chars, bytes, reason }` |
@@ -123,7 +130,9 @@ stats = { chars, words, blocks, kept, dropped, truncated, reason, elapsedMs }
 - Emit structured blocks: `#`/`##` headings, `- ` list items, `| a | b |` table rows, fenced `pre`, image `alt`.
 - Score blocks: `len - 1.5 * linkChars - boilerplatePenalty + mainBonus`. Drop whole lowest-scoring blocks over budget, then keep document order.
 - Time-box the walk at ~2 s (`performance.now()`), return partial text with `reason: 'time'`.
-- `truncated` is true only when text was actually cut (fix the current `>=` bug).
+- `truncated` is true when blocks were dropped, the joined text was cut to the cap, or the walk hit its time/element box; `reason` names it (`budget`, `time`, `elements`, or empty).
+
+The extraction is cached per URL and limit. Any DOM mutation outside SideSavant's own hosts bumps an epoch and forces a fresh walk (hiding or undoing ads drops the cache explicitly), so a send right after a page change never gets the previous text back.
 
 ## Allocation (`SideSavantContext.allocate(budget, sources)`)
 

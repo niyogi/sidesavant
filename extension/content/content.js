@@ -660,6 +660,8 @@
   // ambiguous label can never resolve to a different element by accident.
   const agentElements = new Map();
   let highlightHost = null;
+  let highlightRing = null;
+  let highlightLabel = null;
   let highlightTimer = null;
 
   function accessibleName(el) {
@@ -832,7 +834,9 @@
   }
 
   function ensureHighlight() {
-    if (highlightHost) return;
+    // The page may remove our host; a cached-but-detached node would silently
+    // disable every later highlight, so rebuild when it is no longer mounted.
+    if (highlightHost && highlightHost.isConnected) return;
     highlightHost = document.createElement('div');
     highlightHost.id = 'sidesavant-agent-highlight';
     highlightHost.style.cssText = 'all:initial;position:fixed;left:0;top:0;z-index:2147483646;pointer-events:none;display:none;';
@@ -858,8 +862,8 @@
     const label = document.createElement('div');
     label.className = 'label';
     shadow.append(style, ring, label);
-    highlightHost.__ring = ring;
-    highlightHost.__label = label;
+    highlightRing = ring;
+    highlightLabel = label;
     (document.documentElement || document.body).appendChild(highlightHost);
   }
 
@@ -868,8 +872,8 @@
     try {
       ensureHighlight();
       const rect = el.getBoundingClientRect();
-      const ring = highlightHost.__ring;
-      const tag = highlightHost.__label;
+      const ring = highlightRing;
+      const tag = highlightLabel;
       ring.style.left = Math.max(0, rect.left - 3) + 'px';
       ring.style.top = Math.max(0, rect.top - 3) + 'px';
       ring.style.width = Math.max(0, rect.width + 6) + 'px';
@@ -1349,16 +1353,6 @@
     return out;
   }
 
-  function textHash(text) {
-    const source = String(text || '');
-    let hash = 0x811c9dc5;
-    for (let index = 0; index < source.length; index += 1) {
-      hash ^= source.charCodeAt(index);
-      hash = Math.imul(hash, 0x01000193) >>> 0;
-    }
-    return hash.toString(16) + '-' + source.length.toString(36);
-  }
-
   function byteLength(text) {
     const source = String(text || '');
     try {
@@ -1680,7 +1674,7 @@
       const extracted = readableText(Math.min(perSource, remaining));
       const url = current;
       const title = (document.title || location.hostname || '').trim();
-      const hash = textHash(extracted.text);
+      const hash = shared ? shared.textHash(extracted.text) : '';
       const firstPage = (latest.pagesDone || 0) === 0;
 
       latest.pagesDone = (latest.pagesDone || 0) + 1;
@@ -2022,7 +2016,9 @@
   }
 
   function ensurePicker() {
-    if (pickerHost) return;
+    // A page cleanup script can remove the host; recreate it instead of
+    // keeping a detached node that can never show the selection chip again.
+    if (pickerHost && pickerHost.isConnected) return;
     pickerHost = document.createElement('div');
     pickerHost.id = PICKER_ID;
     pickerHost.style.cssText = 'all:initial;position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;display:none;';
@@ -2191,6 +2187,24 @@
 
   // ── Panel messages ────────────────────────────────────────────────────────
 
+  // The panel awaits every page:* reply (up to CONTEXT_WAIT_MS), so a handler
+  // that trips on a pathological DOM must still answer: log it, then post the
+  // empty shape that case promises instead of leaving the request hanging.
+  function reply(type, work, fallback) {
+    let result;
+    try {
+      result = work();
+    } catch (error) {
+      console.warn('[SideSavant] ' + type + ' failed', error);
+      try {
+        result = typeof fallback === 'function' ? fallback(error) : fallback;
+      } catch (_) {
+        result = { error: error && error.message ? error.message : 'failed' };
+      }
+    }
+    post(type, result);
+  }
+
   window.addEventListener('message', (event) => {
     if (!frame || event.source !== frame.contentWindow) return;
     if (EXT_ORIGIN && event.origin !== EXT_ORIGIN) return;
@@ -2206,16 +2220,18 @@
         flushPrompts();
         break;
       case 'page:context':
-        post('page:context', contextPayload(true));
+        reply('page:context', () => contextPayload(true), { meta: null, text: '', stats: null, hiddenCount: 0 });
         break;
       case 'page:meta':
-        post('page:meta', { meta: meta() });
+        reply('page:meta', () => ({ meta: meta() }), { meta: null });
         break;
       case 'page:stack-probe':
-        post('page:stack-probe', stackProbe());
+        reply('page:stack-probe', stackProbe, { url: location.href, title: '', estChars: 0 });
         break;
       case 'page:stack-text':
-        post('page:stack-text', stackText(payload && payload.maxChars));
+        reply('page:stack-text', () => stackText(payload && payload.maxChars), {
+          url: location.href, title: '', text: '', chars: 0, words: 0, truncated: false, reason: 'error',
+        });
         break;
       case 'catalog:start':
         void catalogStart(payload);
@@ -2230,18 +2246,15 @@
         void catalogTrim(payload);
         break;
       case 'page:ad-candidates':
-        post('page:ad-candidates', collectAdCandidates());
+        reply('page:ad-candidates', () => collectAdCandidates(), { scanId: '', meta: null, candidates: [] });
         break;
       case 'page:hide':
-        post('page:hide-result', hideByIds(payload && payload.scanId, payload && payload.ids));
+        reply('page:hide-result', () => hideByIds(payload && payload.scanId, payload && payload.ids), { hidden: 0, undoable: 0 });
         break;
       case 'page:agent-snapshot':
-        try {
-          post('page:agent-snapshot', snapshotInteractive());
-        } catch (error) {
-          console.warn('[SideSavant] snapshot failed', error);
-          post('page:agent-snapshot', { error: error && error.message ? error.message : 'snapshot failed' });
-        }
+        reply('page:agent-snapshot', snapshotInteractive, (error) => ({
+          error: error && error.message ? error.message : 'snapshot failed',
+        }));
         break;
       case 'page:agent-act':
         void executeAgentAction(payload || {})
@@ -2254,7 +2267,7 @@
         break;
       }
       case 'page:undo-hide':
-        post('page:undo-result', undoHidden());
+        reply('page:undo-result', undoHidden, { restored: 0 });
         break;
       case 'panel:close':
         hide();

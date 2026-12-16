@@ -151,13 +151,12 @@ Key points:
 ## Progressive details and memory
 
 When the planner needs personal details it returns `ask` with up to 3 fields.
-The question card renders one control per field, prefilled from
-`sidesavant:profile` for non-sensitive keys. On submit:
+The question card renders one control per field, empty every time. On submit:
 
-- non-sensitive answers are written to the profile (capped at 16 KB);
+- the answers are used for this task only: they are never written to the task
+  record or to a profile;
 - the values are typed into the page by the panel, one Snap-selected field at
   a time, without being sent back to the planner;
-- sensitive values are never written to the task record or the profile;
 - typed text travels from the panel to the executor through a short-lived
   `chrome.storage.local` key (deleted on read, 60 s expiry), never through the
   page-visible `postMessage` channel;
@@ -183,8 +182,10 @@ navigation.
 | --- | --- | --- |
 | `sidesavant:task:<tabId>` | local | live task record: goal, step summaries, origin+path URLs, no action values and no snapshots |
 | `sidesavant:actvalue:<ref>` | local | a typed value in transit from panel to executor; deleted on read, 60 s expiry |
-| `sidesavant:profile` | local | non-sensitive form answers by key |
 | existing chat/history keys | local/session | the final `Act: …` turn is recorded like any other conversation |
+
+An older build stored question answers in `sidesavant:profile`; the panel
+deletes that key on boot.
 
 ## Known gaps
 
@@ -192,18 +193,14 @@ navigation.
   of reach. The agent reports or asks instead of guessing.
 - Synthetic events can be ignored by sites that require trusted input; the
   executor reports "no visible change" rather than pretending.
-- Sensitive details are not stored, so they are asked again next time.
+- Details are never stored, so every task asks for them again.
 - There is no cross-session task archive; the task key is per tab and expires.
-- Profile values are global, not origin-scoped yet. The question card is the
-  user-mediated check.
-- No browser was available in this environment: the build is statically
-  checked and smoke-tested, not clicked through.
 
 ## Manual checklist
 
 1. Open a page with a multi-field form, press **Act**, and say "fill this form
    with my details." Answer the question card, watch the fields fill, and check
-   the values persisted into a second task.
+   that a second task asks again instead of prefilling.
 2. On a search page, say "search this site for sugar-free red bull." Confirm
    the search box is found, the text typed, and the result page loads.
 3. On a product page, say "add this to my cart." Confirm the cart updates.

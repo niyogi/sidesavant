@@ -23,10 +23,10 @@ The design follows one split of responsibility:
 | Piece | Declaration |
 | --- | --- |
 | Background | `background.service_worker: background/background.js` |
-| Content script | `common/prefs.js`, `common/ads.js`, `content/content.js`; matches `http://*/*`, `https://*/*`, `file:///*`, `run_at: document_idle`, `all_frames: false` |
+| Content script | `common/prefs.js`, `common/ads.js`, `common/actions.js`, `common/context.js`, `common/crawl.js`, `content/content.js`; matches `http://*/*`, `https://*/*`, `file:///*`, `run_at: document_idle`, `all_frames: false` |
 | Toolbar action | `action` with icons and title "Open SideSavant (⌥S)"; no popup, so `chrome.action.onClicked` fires |
 | Command | `toggle-panel`, suggested key `Alt+S` for both `default` and `mac` |
-| Web-accessible resource | `panel/panel.html`, exposed to `http://*/*` and `https://*/*` |
+| Web-accessible resource | `panel/panel.html`, exposed to `http://*/*`, `https://*/*`, and `file:///*` |
 | Options page | `options_ui.page: onboarding/onboarding.html`, `open_in_tab: true` |
 | Permissions | `storage`, `activeTab`, `scripting` |
 | Host permissions | `https://api.subq.ai/*`, `http://*/*`, `https://*/*` |
@@ -85,7 +85,7 @@ no content script. `background.js` catches the failed `sendMessage`, then:
 ```js
 await chrome.scripting.executeScript({
   target: { tabId },
-  files: ['common/prefs.js', 'common/ads.js', 'content/content.js'],
+  files: ['common/prefs.js', 'common/ads.js', 'common/actions.js', 'common/context.js', 'common/crawl.js', 'content/content.js'],
 });
 await chrome.tabs.sendMessage(tabId, { type: 'sidesavant:toggle' });
 ```
@@ -178,6 +178,12 @@ Panel → host (`content.js` handles these):
 | --- | --- |
 | `page:context` | Request fresh page meta + readable text |
 | `page:meta` | Request page meta only (supported by the host; not currently sent by the panel) |
+| `page:stack-probe` | Ask for the tab's URL, title, and estimated text length |
+| `page:stack-text` | `payload.maxChars`; read the page for the Stack |
+| `catalog:start` | `payload.runId`, `mode` (`'pages'` or `'items'`), `maxPages`; begin a harvest |
+| `catalog:stop` | `payload.runId`; set the run's stop flag |
+| `catalog:status` | Ask for the current run record |
+| `catalog:trim` | `payload.runId`, `count`; drop the stored text of the first `count` harvested pages once the panel has persisted them |
 | `page:ad-candidates` | Collect ad candidates |
 | `page:hide` | Hide candidate ids (`payload.ids`) for a scan (`payload.scanId`); a stale scan id is refused |
 | `page:undo-hide` | Restore everything this mount hid |
@@ -190,6 +196,12 @@ Host → panel (`panel.js` handles these):
 | --- | --- |
 | `page:context` | `{ meta, text, stats, hiddenCount }`; also resolves the pending request |
 | `page:meta` | `{ meta }` |
+| `page:stack-probe` | `{ url, title, estChars }` |
+| `page:stack-text` | `{ url, title, text, chars, words, truncated, reason }` |
+| `catalog:status` | `{ run }` |
+| `catalog:progress` | `{ runId, status, pagesDone, queue, currentUrl, chars, bytes, reason }` |
+| `catalog:page` | `{ runId, page }` |
+| `catalog:done` | `{ runId, reason }` |
 | `page:ad-candidates` | `{ scanId, meta, candidates }` |
 | `page:hide-result` | `{ hidden, undoable, stale? }` |
 | `page:undo-result` | `{ restored }` |
@@ -227,7 +239,8 @@ All keys are namespaced with `sidesavant:`. There is no server-side storage.
 
 `<tabId>` is the tab id obtained by the content script from the background
 (`sidesavant:whoami` → `sender.tab.id`) and passed in the iframe URL; the panel
-falls back to the literal `tab` if it is absent. Session history is therefore
+falls back to `m` plus the first eight characters of the mount token if it is
+absent. Session history is therefore
 keyed by tab id, not stored per tab by the browser.
 
 ## 5. File map
@@ -256,11 +269,17 @@ extension/
                                /v1/chat/completions, SSE), snap (POST /v1/systemone)
   panel/vendor/marked.min.js   Local Markdown parser (no CDN)
   panel/vendor/purify.min.js   Local DOMPurify sanitizer (no CDN)
+  panel/vendor/pdfjs/          Bundled pdf.js build, worker, cmaps, and standard fonts
+  panel/pdf.js                PDF text extraction for dropped files
+  panel/store.js              Stack storage: IndexedDB documents, session manifest,
+                               epoch sweep
   onboarding/onboarding.html   First-run / options page
   onboarding/onboarding.css    Onboarding styling
   onboarding/onboarding.js     Key entry, verification, save via SubQ helpers
   common/theme.css             @font-face for bundled Timeless faces + design tokens
   common/actions.js            shared plan parsing/validation, risk + field helpers
+  common/context.js            shared Stack estimator, allocation, trimming, constants
+  common/crawl.js              shared catalog URL canonicalization, queue merge, next-url pick
   panel/agent.js               browser-use loop, planner, Snap selector, task/resume UI
   fonts/TimelessSerifVF.woff2   Bundled fonts (Serif, Serif Italic, Sans)
   fonts/TimelessSerifItalicVF.woff2
@@ -280,7 +299,8 @@ except to inject `content.js` when it is missing.
 
 - **Restricted pages cannot be injected.** `chrome://` pages, the Chrome Web
   Store, and Chrome's PDF viewer do not run content scripts, and the manifest
-  only matches `http://` and `https://`. The toolbar click or shortcut then
+  matches `http://`, `https://`, and `file://` (file pages need the user's file
+  access). Unmatched pages get no injection: the toolbar click or shortcut then
   does nothing; `background.js` swallows the injection error silently.
 - **Some page CSPs can block extension frames.** A page's
   `Content-Security-Policy` (for example a restrictive `frame-src`) can prevent
@@ -302,9 +322,10 @@ except to inject `content.js` when it is missing.
   `display: none !important`; Undo restores the recorded inline styles from an
   in-memory map, so it only works in the same panel mount. A page re-render can
   bring ads back, and a reload restores everything.
-- **Page context is bounded.** Readable text is capped at 120,000 characters
-  (`MAX_CONTEXT_CHARS`), selection at 20,000 characters, and headings at 40;
-  very long pages are truncated before being sent to the model.
+- **Page context is bounded.** Readable text is capped at 1,000,000 characters
+  (`MAX_CONTEXT_CHARS`, from `PER_SOURCE_MAX_CHARS`), selection at 20,000
+  characters, and headings at 40; very long pages are truncated before being
+  sent to the model.
 - **Panel width is global.** `sidesavant:panelWidth` is a single value shared
   by every tab.
 

@@ -403,12 +403,6 @@
       case 'page:agent-act-result':
         resolveHost('page:agent-act-result', payload || null);
         break;
-      case 'page:stack-probe':
-        resolveHost('page:stack-probe', payload || null);
-        break;
-      case 'page:stack-text':
-        resolveHost('page:stack-text', payload || null);
-        break;
       case 'catalog:progress':
         handleCatalogProgress(payload);
         break;
@@ -2027,7 +2021,11 @@
     return String(text || '').trim().split(/\s+/).filter(Boolean).length;
   }
 
+  // The content script hashes page text the same way to dedupe catalog pages;
+  // fall back to the local copy when common/context.js is not loaded.
   function contentHash(text) {
+    const shared = window.SideSavantContext;
+    if (shared && typeof shared.textHash === 'function') return shared.textHash(text);
     const source = String(text || '');
     let hash = 0x811c9dc5;
     for (let index = 0; index < source.length; index += 1) {
@@ -2615,10 +2613,6 @@
     }
     updateTabRow(tab);
     return reply;
-  }
-
-  async function probeTabs(tabs) {
-    await mapLimit(tabs, 4, (tab) => probeTab(tab, 1));
   }
 
   function stackNote(text, actions) {
