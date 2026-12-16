@@ -51,6 +51,20 @@ test('estimates tokens at four ASCII characters each', () => {
   assert.equal(C.estimateTokens(1234), 1);
 });
 
+test('charges non-ASCII code units a full token', () => {
+  // CJK tokenizes near one token per character, not four characters per token.
+  assert.equal(C.estimateTokens('中文'), 2);
+  assert.equal(C.estimateTokens('中文测试'), 4);
+  assert.ok(C.estimateTokens('中文测试') > Math.ceil('中文测试'.length / C.CHARS_PER_TOKEN));
+  // A surrogate-pair emoji is two code units; counting both is conservative.
+  assert.equal(C.estimateTokens('😀'), 2);
+  assert.equal(C.estimateTokens('a😀'), 3);
+  // Mixed text keeps the ASCII baseline and adds the wide characters.
+  assert.equal(C.estimateTokens('abcd中'), 2);
+  assert.equal(C.estimateTokens('abcde中'), 3);
+  assert.equal(C.estimateTokens('é'), 1);
+});
+
 test('formats token counts compactly', () => {
   assert.equal(C.formatTokens(0), '0');
   assert.equal(C.formatTokens(-5), '0');
@@ -204,6 +218,36 @@ test('skips denied paths unless asked not to', () => {
   const queue = ['https://a.com/cart', 'https://a.com/admin/users', 'https://a.com/ok'];
   assert.equal(R.pickNextUrl(queue, [], { origin: 'https://a.com' }), 'https://a.com/ok');
   assert.equal(R.pickNextUrl(queue, [], { origin: 'https://a.com', deny: false }), 'https://a.com/cart');
+});
+
+test('matches the deny list on path and query, not the host', () => {
+  // Hostnames that merely contain a deny word are ordinary sites.
+  assert.equal(R.isDenied('https://paypal.com/help'), false);
+  assert.equal(R.isDenied('https://admin.example.org/docs'), false);
+  assert.equal(R.isDenied('https://cart.example.com/'), false);
+  // The path and the query are still guarded.
+  assert.equal(R.isDenied('https://a.com/checkout'), true);
+  assert.equal(R.isDenied('https://a.com/users/admin'), true);
+  assert.equal(R.isDenied('https://a.com/search?q=cart'), true);
+  assert.equal(R.isDenied('https://a.com/?next=/logout'), true);
+  // Unparseable input falls back to the whole-string match.
+  assert.equal(R.isDenied('/admin/users'), true);
+  assert.equal(R.isDenied('not a url'), false);
+  assert.equal(R.isDenied(''), false);
+});
+
+test('keeps catalog links on hosts that contain a deny word', () => {
+  const merged = R.mergeQueue([], [
+    'https://paypal.com/help',
+    'https://admin.example.org/docs',
+    'https://a.com/cart',
+    'https://a.com/ok',
+  ], [], {});
+  assert.deepEqual(merged, [
+    'https://paypal.com/help',
+    'https://admin.example.org/docs',
+    'https://a.com/ok',
+  ]);
 });
 
 test('returns null when nothing is left', () => {

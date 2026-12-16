@@ -149,13 +149,67 @@
       : Date.now();
   }
 
+  // ── Extraction cache ─────────────────────────────────────────────────────
+  // Every send re-walks the page, and a big page can spend the whole 2 s time
+  // box; the Stack's multi-tab fan-out repeats that walk once per tab. Keep the
+  // last extraction for this URL and limit, and forget it on any DOM change.
+  // Mutations from our own hosts are ignored: mounting the panel or moving the
+  // picker must not invalidate the text.
+
+  let textCache = null; // { url, limit, epoch, result }
+  let textEpoch = 0;
+  let textObserver = null;
+
+  function ownNode(node) {
+    if (!host && !pickerHost) return false;
+    let el = node;
+    if (el && el.nodeType !== Node.ELEMENT_NODE) el = el.parentElement;
+    while (el) {
+      if (el === host || el === pickerHost) return true;
+      el = el.parentElement;
+    }
+    return false;
+  }
+
+  function noteDomChanges(records) {
+    for (const record of records) {
+      if (ownNode(record.target)) continue;
+      if (record.type === 'childList') {
+        const nodes = [...record.addedNodes, ...record.removedNodes];
+        if (nodes.length && nodes.every((node) => ownNode(node))) continue;
+      }
+      textEpoch += 1;
+      return;
+    }
+  }
+
+  function watchDomChanges() {
+    if (textObserver || typeof MutationObserver === 'undefined' || !document.documentElement) return;
+    try {
+      textObserver = new MutationObserver(noteDomChanges);
+      textObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    } catch (_) {
+      textObserver = null;
+    }
+  }
+
   function readableText(limit) {
     const started = nowMs();
     const elapsed = () => Math.round(nowMs() - started);
     const asked = limit == null ? MAX_CONTEXT_CHARS : Number(limit);
     const cap = Math.max(0, Math.floor(Number.isFinite(asked) ? asked : MAX_CONTEXT_CHARS));
+    // The observer callback runs later; drain what is pending first so a send
+    // right after a page change never gets the previous text back.
+    if (textObserver) {
+      const pending = textObserver.takeRecords();
+      if (pending.length) noteDomChanges(pending);
+    }
+    if (textCache && textCache.limit === cap && textCache.epoch === textEpoch && textCache.url === location.href) {
+      return { text: textCache.result.text, stats: { ...textCache.result.stats, elapsedMs: elapsed() } };
+    }
     const empty = { text: '', stats: { chars: 0, words: 0, blocks: 0, kept: 0, dropped: 0, truncated: false, reason: '', elapsedMs: elapsed() } };
     if (!document.body || cap <= 0) return empty;
+    watchDomChanges();
 
     const blocks = [];
     let visited = 0;
@@ -394,7 +448,7 @@
     const truncated = dropped.size > 0 || cut || timedOut || elementsHit;
     const reason = timedOut ? 'time' : elementsHit ? 'elements' : truncated ? 'budget' : '';
     const words = text.trim() ? text.trim().split(/\s+/).length : 0;
-    return {
+    const result = {
       text,
       stats: {
         chars: text.length,
@@ -407,6 +461,8 @@
         elapsedMs: elapsed(),
       },
     };
+    textCache = { url: location.href, limit: cap, epoch: textEpoch, result };
+    return result;
   }
 
   function contextPayload(withText, limit) {
@@ -560,6 +616,9 @@
       el.style.setProperty('display', 'none', 'important');
       count += 1;
     }
+    // Hiding is a style-only change, which the extraction cache's observer
+    // does not watch for; drop the cached text ourselves.
+    if (count) textCache = null;
     return { hidden: count, undoable: hidden.size };
   }
 
@@ -575,6 +634,7 @@
       count += 1;
     }
     hidden.clear();
+    if (count) textCache = null;
     return { restored: count };
   }
 

@@ -58,8 +58,20 @@
     }
   }
 
+  // The deny list guards what a catalog visits, so match the part that names
+  // the resource (path plus query), never the hostname: paypal.com and
+  // admin.example.org are ordinary sites, not admin or payment pages.
   function isDenied(url) {
-    return DENY_PATTERN.test(String(url || ''));
+    const raw = String(url == null ? '' : url);
+    let target = raw;
+    try {
+      const parsed = new URL(raw);
+      target = parsed.pathname + parsed.search;
+    } catch (_) {
+      // Unparseable input keeps the whole string, so a deny word anywhere in
+      // it still wins: over-matching is safer than crawling a checkout link.
+    }
+    return DENY_PATTERN.test(target);
   }
 
   function seenSet(seen, base) {
@@ -168,6 +180,7 @@
     CATALOG_MAX_MS,
     CATALOG_DELAY_MS,
     canonicalize,
+    isDenied,
     pickNextUrl,
     mergeQueue,
   };

@@ -140,15 +140,17 @@
       if (data && data.error) {
         throw new SubQError(data.error.message || 'SubQ returned an error.', response.status);
       }
-      const text = data?.choices?.[0]?.message?.content || data?.output_text || '';
+      const choice = data?.choices?.[0];
+      const text = choice?.message?.content || data?.output_text || '';
       if (text && onDelta) onDelta(text);
-      return { text };
+      return { text, finishReason: (choice && choice.finish_reason) || '' };
     }
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     let full = '';
+    let finishReason = '';
 
     const handleLine = (rawLine) => {
       const line = rawLine.replace(/\r$/, '');
@@ -164,7 +166,10 @@
       if (event && event.error) {
         throw new SubQError(event.error.message || 'SubQ stream error', 0, 'stream_error');
       }
-      const delta = event?.choices?.[0]?.delta;
+      const choice = event?.choices?.[0];
+      // finish_reason often arrives on its own final chunk, with no delta.
+      if (choice && choice.finish_reason) finishReason = choice.finish_reason;
+      const delta = choice?.delta;
       if (!delta) return;
       if (delta.reasoning && onReasoning) onReasoning(delta.reasoning);
       if (delta.content) {
@@ -192,7 +197,7 @@
       try { await reader.cancel(); } catch (_) { /* already closed or aborted */ }
     }
 
-    return { text: full };
+    return { text: full, finishReason };
   }
 
   // A single non-streaming completion. The browser-use planner needs a

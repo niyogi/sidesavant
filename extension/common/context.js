@@ -5,12 +5,18 @@
 //
 // Budgets are character counts: allocate() and trimBlocks() compare a budget
 // against source `chars`, and a caller holding a token budget converts it with
-// `tokens * CHARS_PER_TOKEN`. estimateTokens() is the inverse for display.
+// `tokens * CHARS_PER_TOKEN`. estimateTokens() keeps that ASCII baseline for
+// display but charges every non-ASCII code unit a full token, because CJK text
+// and emoji tokenize far denser than four characters per token.
 
 (() => {
   const MODEL_CONTEXT_TOKENS = 4000000;
   const DEFAULT_BUDGET_TOKENS = 1000000;
   const CHARS_PER_TOKEN = 4;
+  // Conservative per-code-unit weight for anything outside ASCII. CJK runs
+  // about 1-1.5 characters per token and emoji can cost more than one token
+  // per code point, so one token per non-ASCII code unit never undercounts.
+  const NON_ASCII_TOKENS = 1;
   const PER_SOURCE_MAX_CHARS = 1000000;
   const MIN_SHARE = 0.08;
   const CONTEXT_WAIT_MS = 20000;
@@ -26,7 +32,13 @@
   function estimateTokens(text) {
     try {
       const source = text == null ? '' : String(text);
-      return Math.ceil(source.length / CHARS_PER_TOKEN);
+      let ascii = 0;
+      let other = 0;
+      for (let i = 0; i < source.length; i += 1) {
+        if (source.charCodeAt(i) < 0x80) ascii += 1;
+        else other += 1;
+      }
+      return Math.ceil(ascii / CHARS_PER_TOKEN) + other * NON_ASCII_TOKENS;
     } catch (_) {
       return 0;
     }

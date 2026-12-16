@@ -585,6 +585,13 @@
     };
   }
 
+  function addLengthLimitCard() {
+    addErrorCard(
+      'The answer hit the length limit',
+      'It was cut off at the maximum output length. The partial answer above is kept; ask for the rest or for a shorter version.'
+    );
+  }
+
   function addErrorCard(title, detail, actionLabel, onAction) {
     const card = document.createElement('div');
     card.className = 'error-card';
@@ -1271,8 +1278,10 @@
             truncated: Boolean(result.truncated),
             hash: contentHash(text),
           });
-          if (added && added.added) toast('Added ' + file.name + ' (' + (result.pages || 1) + ' pages) to the stack.');
-          else if (added && added.reason === 'duplicate') toast(file.name + ' is already in the stack.');
+          if (added && added.added) {
+            toast('Added ' + file.name + ' (' + (result.pages || 1) + ' pages'
+              + (result.truncated ? ', trimmed' : '') + ') to the stack.');
+          } else if (added && added.reason === 'duplicate') toast(file.name + ' is already in the stack.');
         } catch (error) {
           toast('Could not read ' + file.name + ': ' + ((error && error.message) || 'unknown error'));
         }
@@ -1501,7 +1510,7 @@
     updateContextMeter();
 
     try {
-      await SubQ.chatStream({
+      const reply = await SubQ.chatStream({
         messages: await buildApiMessages(),
         signal: controller.signal,
         onDelta: (delta) => {
@@ -1509,14 +1518,17 @@
           stream.push(delta);
         },
       });
+      const hitLimit = Boolean(reply && reply.finishReason === 'length');
       if (!full.trim()) {
         stream.finish('');
+        if (hitLimit) addLengthLimitCard();
         return;
       }
       stream.finish(full);
       if (state.conversationId === convoId) {
         state.messages.push({ role: 'assistant', text: full, at: Date.now() });
       }
+      if (hitLimit) addLengthLimitCard();
     } catch (error) {
       if (error && error.name === 'AbortError') {
         if (full.trim()) {
@@ -1846,6 +1858,24 @@
     return lib && lib[name] != null ? lib[name] : fallback;
   }
 
+  // The model's window is a hard ceiling, not a target: leave headroom so the
+  // request framing and the character estimator cannot push a request over it.
+  const BUDGET_SAFETY = 0.95;
+
+  function maxBudgetTokens() {
+    const model = contextConstant('MODEL_CONTEXT_TOKENS', 4000000);
+    return Math.max(1, Math.floor(model * BUDGET_SAFETY));
+  }
+
+  // Read the budget through here: a stored value (or an old default) is always
+  // clamped to the model window, even when it was written before the check.
+  function budgetTokens() {
+    const fallback = contextConstant('DEFAULT_BUDGET_TOKENS', 1000000);
+    const value = Number(state.budgetTokens);
+    const budget = Number.isFinite(value) && value > 0 ? value : fallback;
+    return Math.max(1, Math.min(budget, maxBudgetTokens()));
+  }
+
   function wordCount(text) {
     return String(text || '').trim().split(/\s+/).filter(Boolean).length;
   }
@@ -2081,6 +2111,7 @@
       const bits = [];
       if (source.domain) bits.push(source.domain);
       if (source.words) bits.push(formatCount(source.words) + 'w');
+      if (source.truncated) bits.push('trimmed');
       if (status) bits.push(status);
       meta.textContent = bits.join(' · ');
       meta.title = source.error || (status === 'expired' ? 'The stored text is gone.' : '');
@@ -3054,25 +3085,36 @@
     return chars;
   }
 
-  async function stackMessageContent() {
-    const store = storeLib();
+  // One allocation for both the request and the meter, so the meter can never
+  // show a source over budget when send-time trimming would fit it.
+  function stackAllocation() {
+    const lib = contextLib();
     const sources = (state.stack.sources || []).filter((source) => (
       source.status === 'ready' && Number(source.chars) > 0
     ));
-    if (!store || !state.stack.id || !sources.length) return '';
-
     const charsPerToken = contextConstant('CHARS_PER_TOKEN', 4);
-    const budgetChars = Math.max(0, Math.floor((Number(state.budgetTokens) || 0) * charsPerToken));
+    const budgetChars = Math.max(0, Math.floor(budgetTokens() * charsPerToken));
     const room = Math.max(0, budgetChars - otherContextChars());
-    const lib = contextLib();
-    const allocation = lib
-      ? lib.allocate(Math.max(0, room), sources.map((source) => ({
+    const allocation = lib && sources.length
+      ? lib.allocate(room, sources.map((source) => ({
         id: source.id,
         chars: Number(source.chars) || 0,
         weight: source.tabId != null && source.tabId === ownTabId() ? 2 : 1,
       })))
       : null;
-    const assigned = new Map((allocation || []).map((item) => [item.id, item.assigned]));
+    return {
+      lib,
+      sources,
+      // null when the context library is absent: callers then send untrimmed.
+      assigned: lib ? new Map((allocation || []).map((item) => [item.id, item.assigned])) : null,
+    };
+  }
+
+  async function stackMessageContent() {
+    const store = storeLib();
+    if (!store || !state.stack.id) return '';
+    const { lib, sources, assigned } = stackAllocation();
+    if (!sources.length) return '';
 
     const blocks = [];
     let n = 0;
@@ -3090,7 +3132,7 @@
         expired = true;
         continue;
       }
-      const cap = assigned.get(source.id);
+      const cap = assigned ? assigned.get(source.id) : undefined;
       // With a context library, an unassigned source gets no budget: never send
       // text past the budget just because allocate() came back empty (for
       // example when page context already filled it).
@@ -3182,6 +3224,11 @@
     return lib ? lib.estimateTokens(text) : Math.ceil(String(text || '').length / 4);
   }
 
+  function formatTokens(value) {
+    const lib = contextLib();
+    return lib ? lib.formatTokens(value) : formatCount(value);
+  }
+
   function attachmentTokens() {
     return state.attachments.reduce((sum, attachment) => (
       sum + (attachment.kind === 'image' ? IMAGE_TOKEN_ESTIMATE : estimate(attachment.text || ''))
@@ -3200,14 +3247,22 @@
       if (pageTokens) parts.push({ key: 'page', label: 'This page', tokens: pageTokens, color: CONTEXT_COLORS.page });
     }
     const charsPerToken = contextConstant('CHARS_PER_TOKEN', 4);
+    const stack = stackAllocation();
     for (const source of state.stack.sources) {
       if (source.status === 'error') continue;
-      const tokens = Math.ceil((Number(source.chars) || 0) / charsPerToken);
-      if (!tokens) continue;
+      const held = Math.ceil((Number(source.chars) || 0) / charsPerToken);
+      if (!held) continue;
+      // Count what the request will actually carry, not the full source: a
+      // Stack that allocation trims to fit is not over budget.
+      const sending = stack.assigned
+        ? Math.ceil((stack.assigned.get(source.id) || 0) / charsPerToken)
+        : held;
       parts.push({
         key: 'stack:' + source.id,
-        label: source.title || source.domain || 'Stacked source',
-        tokens,
+        label: (source.title || source.domain || 'Stacked source')
+          + (sending < held ? ' · held ' + formatTokens(held) + ', sending ' + formatTokens(sending) : ''),
+        tokens: sending,
+        held: sending < held ? held : 0,
         color: CONTEXT_COLORS.stack,
       });
     }
@@ -3247,7 +3302,7 @@
     if (!els.contextMeter || !els.contextBar) return;
     const parts = displayContextParts();
     const total = parts.reduce((sum, part) => sum + part.tokens, 0);
-    const budget = Math.max(1, Number(state.budgetTokens) || contextConstant('DEFAULT_BUDGET_TOKENS', 1000000));
+    const budget = budgetTokens();
     const ratio = total / budget;
     const pct = Math.round(ratio * 100);
 
@@ -3264,8 +3319,7 @@
       els.contextBar.appendChild(segment);
     }
 
-    const lib = contextLib();
-    const fmt = (value) => (lib ? lib.formatTokens(value) : formatCount(value));
+    const fmt = formatTokens;
     els.contextTotal.textContent = fmt(total);
     els.contextTotal.style.color = ratio >= 1
       ? 'var(--rust)'
@@ -3294,7 +3348,7 @@
 
     els.contextList.replaceChildren();
     for (const part of parts) {
-      if (!part.tokens) continue;
+      if (!part.tokens && !part.held) continue;
       const row = document.createElement('div');
       const label = document.createElement('span');
       label.textContent = part.label;
@@ -3329,7 +3383,7 @@
     try {
       const saved = Number(await storageGet('local', BUDGET_KEY));
       if (Number.isFinite(saved) && saved > 0) {
-        state.budgetTokens = Math.min(saved, contextConstant('MODEL_CONTEXT_TOKENS', 4000000));
+        state.budgetTokens = Math.min(saved, maxBudgetTokens());
       }
     } catch (_) { /* default budget */ }
     await loadStack();
