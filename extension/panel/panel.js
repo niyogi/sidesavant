@@ -151,6 +151,8 @@
     harvestSheet: $('harvest-sheet'),
     harvestBackdrop: $('harvest-backdrop'),
     harvestStart: $('harvest-start'),
+    harvestStartIcon: $('harvest-start-icon'),
+    harvestStartLabel: $('harvest-start-label'),
     harvestMode: $('harvest-mode'),
     harvestPause: $('harvest-pause'),
     harvestStop: $('harvest-stop'),
@@ -3695,6 +3697,11 @@
     const running = harvestRunning();
     const controllable = running && !run.starting && state.harvestTabId != null;
     els.harvestStart.hidden = running;
+    // A finished run should look finished: the start button becomes a
+    // restart affordance instead of silently reverting to its idle label.
+    const finished = Boolean(run) && !running && !run.starting;
+    if (els.harvestStartLabel) els.harvestStartLabel.textContent = finished ? 'Harvest again' : 'Start harvesting';
+    if (els.harvestStartIcon) els.harvestStartIcon.hidden = !finished;
     if (els.harvestStop) els.harvestStop.hidden = !controllable;
     if (els.harvestPause) {
       els.harvestPause.hidden = !controllable;

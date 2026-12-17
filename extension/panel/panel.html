@@ -415,7 +415,10 @@
       </div>
       <div class="harvest-progress" id="harvest-progress" role="status" aria-live="polite"></div>
       <div class="harvest-actions">
-        <button class="primary-btn" id="harvest-start" type="button">Start harvesting</button>
+        <button class="primary-btn" id="harvest-start" type="button">
+          <svg id="harvest-start-icon" class="harvest-start-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7"/><path d="M13.4 2.2v3.1h-3.1"/></svg>
+          <span id="harvest-start-label">Start harvesting</span>
+        </button>
         <button class="ghost-btn harvest-pause" id="harvest-pause" type="button" aria-pressed="false">Pause</button>
         <button class="ghost-btn harvest-stop" id="harvest-stop" type="button">Stop</button>
       </div>
