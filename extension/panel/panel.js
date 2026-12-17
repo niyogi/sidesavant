@@ -187,6 +187,7 @@
     settingsOpen: false,
     noticeAction: null,
     actionCard: null,
+    errorCards: [],
     draftTimer: null,
     prefs: { ...window.SideSavantPrefs.DEFAULTS, excludedDomains: [] },
     prefsTimer: null,
@@ -891,10 +892,20 @@
         btn.disabled = true;
         onAction();
       });
+      state.errorCards.push(btn);
       card.appendChild(btn);
     }
     els.messages.appendChild(card);
     scrollIfSticky();
+  }
+
+  // An error card's action belongs to the send that failed. Once a new send
+  // starts, the old button must not fire a retry into the middle of it.
+  function retireErrorCards() {
+    for (const button of state.errorCards) {
+      try { button.disabled = true; } catch (_) { /* gone */ }
+    }
+    state.errorCards = [];
   }
 
   function showActionCard(text, actionLabel, onAction) {
@@ -1343,7 +1354,11 @@
       remove.setAttribute('aria-label', 'Delete ' + (record.title || 'conversation') + ' from history');
       remove.addEventListener('click', () => { void deleteHistoryRecord(record.id); });
 
-      row.append(item, remove);
+      row.append(item);
+      // The live conversation is still in memory, so deleting its archive row
+      // would only make the "deleted" toast a lie: the next save writes it
+      // back. It becomes deletable once another conversation is opened.
+      if (record.id !== state.conversationId) row.append(remove);
       els.historyList.appendChild(row);
     }
   }
@@ -1980,8 +1995,13 @@
     let body = text || '';
     for (const file of files) {
       if (file.kind !== 'text') continue;
-      const safeName = String(file.name).replace(/"/g, '');
-      body += (body ? '\n\n' : '') + '<attached_file name="' + safeName + '" type="' + (file.type || 'text/plain') + '">\n' + file.text + '\n</attached_file>';
+      // Attribute values are escaped and the text cannot close its own block
+      // early (whitespace tolerant, like source text).
+      const safeName = escapeHtml(String(file.name || 'file'));
+      const safeType = escapeHtml(String(file.type || 'text/plain'));
+      const safeText = String(file.text == null ? '' : file.text)
+        .replace(/<\s*\/\s*attached_file\b/gi, '[/attached_file]');
+      body += (body ? '\n\n' : '') + '<attached_file name="' + safeName + '" type="' + safeType + '">\n' + safeText + '\n</attached_file>';
     }
     const images = files.filter((f) => f.kind === 'image' && f.dataUrl);
     if (!images.length) return body;
@@ -2039,6 +2059,9 @@
 
   async function send(rawText, options = {}) {
     if (state.busy || state.sending || state.detecting) return;
+    // A new send retires the previous failure's actions even before the
+    // request starts (streamReply does it again for a direct retry).
+    retireErrorCards();
     if (window.SideSavantAgent && window.SideSavantAgent.isBusy()) {
       toast('Finish or stop the page task first.');
       return;
@@ -2125,6 +2148,7 @@
   }
 
   async function streamReply() {
+    retireErrorCards();
     cancelSnapSuggestions();
     setBusy(true);
     els.messages.setAttribute('aria-busy', 'true');
@@ -2638,15 +2662,24 @@
     return stackChain;
   }
 
-  function persistStack() {
+  async function persistStack() {
     const store = storeLib();
-    if (!store) return Promise.resolve(false);
-    return store.writeManifest(TAB_ID, {
+    if (!store) return false;
+    const write = () => store.writeManifest(TAB_ID, {
       id: state.stack.id,
       epoch: state.stack.epoch,
       createdAt: state.stack.createdAt,
       sources: state.stack.sources,
     });
+    // One retry covers a transient storage failure; after that the user is
+    // told rather than left with a tray that claims more than was saved.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let ok = false;
+      try { ok = await write(); } catch (_) { ok = false; }
+      if (ok) return true;
+    }
+    toast('Could not save the Stack to this device. Try again.');
+    return false;
   }
 
   function ensureStackId() {
@@ -2793,7 +2826,15 @@
       error: '',
     };
     state.stack.sources.push(source);
-    await persistStack();
+    const saved = await persistStack();
+    if (!saved) {
+      // The manifest write is what makes a source survive a remount: without
+      // it the tray would show a source the next boot cannot find.
+      state.stack.sources = state.stack.sources.filter((item) => item.id !== source.id);
+      await deleteStackDocument(stackId, sourceId);
+      renderStack();
+      return { added: false, reason: 'storage' };
+    }
     renderStack();
     return { added: true, source };
   }
@@ -3081,7 +3122,9 @@
       .replace(/[\s,]+/g, ' ')
       .trim();
     if (tail) {
-      if (!/^(?:to|into|in|on)\s+(?:the\s+|my\s+)?stack\b/i.test(tail)) return null;
+      // The Stack phrase must end the message: "add <url> to the stack and
+      // summarize it" is a question about the page, not a command.
+      if (!/^(?:to|into|in|on)\s+(?:the\s+|my\s+)?stack[\s.!?]*$/i.test(tail)) return null;
     } else if (verb !== 'add' && verb !== 'stack') {
       // "save https://…" alone is as likely a bookmark request as a Stack one.
       return null;
@@ -3994,7 +4037,11 @@
       if (run.queue) lines.push('Queued: ' + run.queue);
       if (run.chars) lines.push('Last page: ' + formatCount(run.chars) + ' chars');
       if (run.lastAdded) lines.push('Added: ' + run.lastAdded);
-      if (status !== 'running' && (run.pagesDone || 0) <= 1) {
+      // Only a run that ended without a named reason (or completed) is a
+      // "nothing was there" result; login, origin, time and byte stops say
+      // their own reason in the status line.
+      if (status !== 'running' && (run.pagesDone || 0) <= 1
+        && (!run.reason || run.reason === 'complete')) {
         lines.push(run.mode === 'items'
           ? 'No links were collected from that page. Try Follow pagination, or a page with a list.'
           : 'No next page was found. Try Links on this page for a listing.');
@@ -4060,6 +4107,9 @@
         startUrl: url,
         mode: state.harvestMode || 'items',
         maxPages: crawl ? crawl.CATALOG_DEFAULT_PAGES : 25,
+        // Written into the run record so another tab's panel can tell whose
+        // live harvest it is looking at.
+        ownerTab: ownTabId(),
       },
     }, 40000);
     if (!reply || !reply.ok || reply.tabId == null) {
@@ -4146,12 +4196,51 @@
     }
   }
 
+  // A running record that has not been touched for longer than the run cap
+  // (plus a margin) is a leftover: its tab is gone, asleep, or stuck. Stop it
+  // and say so instead of showing a live harvest forever.
+  const HARVEST_STALL_MARGIN_MS = 60 * 1000;
+  let harvestStallRunId = '';
+
+  function harvestStalled(run) {
+    if (!run || (run.status || 'running') !== 'running') return false;
+    const updatedAt = Number(run.updatedAt) || Number(run.startedAt) || 0;
+    if (!updatedAt) return false;
+    const crawl = window.SideSavantCrawl;
+    const cap = crawl && crawl.CATALOG_MAX_MS ? crawl.CATALOG_MAX_MS : 10 * 60 * 1000;
+    return Date.now() - updatedAt > cap + HARVEST_STALL_MARGIN_MS;
+  }
+
+  function stopStalledHarvest(run) {
+    if (!harvestStalled(run)) return false;
+    const previous = state.harvest || {};
+    state.harvest = {
+      ...previous,
+      runId: run.runId,
+      status: 'stopped',
+      reason: 'stalled',
+      paused: false,
+      starting: false,
+    };
+    renderHarvest();
+    // One stop per run id: a refresh loop must not spam the worker.
+    if (harvestStallRunId !== run.runId) {
+      harvestStallRunId = run.runId;
+      void runtimeSend({
+        type: 'sidesavant:harvest-stop',
+        payload: { tabId: state.harvestTabId, runId: run.runId },
+      }, 20000);
+    }
+    return true;
+  }
+
   async function refreshHarvestRun() {
     if (state.harvestTabId == null) return null;
     const run = await storageGet('local', CATALOG_KEY + state.harvestTabId);
     if (!run) return null;
     const paused = await storageGet('local', CATALOG_PAUSE_KEY + state.harvestTabId);
     applyHarvestRun(run, Boolean(paused));
+    stopStalledHarvest(run);
     return run;
   }
 
@@ -4185,8 +4274,16 @@
       if (!key.startsWith(CATALOG_KEY) || !value || !value.runId) continue;
       const tabId = Number(key.slice(CATALOG_KEY.length));
       if (!Number.isInteger(tabId)) continue;
+      const status = value.status || 'running';
       const mine = Boolean(seen && seen.runId === value.runId);
-      if (value.status !== 'running' && !mine) continue;
+      if (status === 'running') {
+        // A live run belongs to the panel tab that started it: another tab's
+        // panel must never adopt it (or stop it through the watchdog).
+        const owner = ownTabId();
+        if (owner == null || Number(value.ownerTab) !== owner) continue;
+      } else if (!mine) {
+        continue;
+      }
       candidates.push({ tabId, run: value, mine });
     }
     if (!candidates.length) return null;
@@ -4368,8 +4465,10 @@
 
   // ── Send-time assembly ─────────────────────────────────────────────────
 
+  // Neutralize every literal closing-tag prefix, whitespace tolerant, so
+  // "</source >", "</ source>" and a bare "</source" cannot end the block.
   function escapeSourceText(text) {
-    return String(text == null ? '' : text).replace(/<\/(source|page_text)>/gi, '[/$1]');
+    return String(text == null ? '' : text).replace(/<\s*\/\s*(source|page_text)\b/gi, '[/$1]');
   }
 
   function contentTokens(content) {
@@ -4683,6 +4782,9 @@
   }
 
   async function dropSourceAndRetry() {
+    // Same guard as the generic retry: a card from an older send must not
+    // start a second stream while one is running.
+    if (state.busy || state.sending) return;
     const source = state.stack.sources
       .slice()
       .sort((a, b) => (Number(b.chars) || 0) - (Number(a.chars) || 0))[0];
@@ -4767,9 +4869,11 @@
         color: CONTEXT_COLORS.stack,
       });
     }
+    // Visible turns only: a notice is not sent, and a message with files is
+    // measured through apiContent (the file blocks), not its short label.
     const conversation = state.messages
-      .filter((message) => !message.hidden && !message.error)
-      .reduce((sum, message) => sum + estimate(message.text || ''), 0);
+      .filter((message) => !message.hidden && !message.error && !message.notice)
+      .reduce((sum, message) => sum + messageTokens(message), 0);
     if (conversation) parts.push({ key: 'conversation', label: 'Conversation', tokens: conversation, color: CONTEXT_COLORS.conversation });
     const draft = estimate(els.input.value);
     if (draft) parts.push({ key: 'draft', label: 'Draft', tokens: draft, color: CONTEXT_COLORS.draft });

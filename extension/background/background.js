@@ -251,6 +251,9 @@ async function upsertHistoryNow(record) {
     title: String(record.title || 'Untitled conversation').slice(0, 120),
     url: String(record.url || ''),
     domain: String(record.domain || ''),
+    // Whether the page context was excluded belongs to the conversation: a
+    // recalled record that dropped it would silently re-include the page.
+    excludePage: Boolean(record.excludePage),
     messages: record.messages.slice(-40),
     createdAt: Number(record.createdAt) || Date.now(),
     updatedAt: Number(record.updatedAt) || Date.now(),
@@ -431,14 +434,18 @@ async function closeHarvestTab(tabId) {
 // a storage change can still control the run.
 async function findHarvestTab(payload) {
   const requested = Number(payload && payload.tabId);
+  const hasRequested = Number.isInteger(requested) && requested >= 0;
   const runId = String((payload && payload.runId) || '');
   const map = await readHarvestTabs();
-  if (Number.isInteger(requested) && requested >= 0 && map[String(requested)]) return requested;
+  if (hasRequested && map[String(requested)]) return requested;
   for (const [id, entry] of Object.entries(map)) {
     const tabId = Number(id);
     if (!Number.isInteger(tabId)) continue;
     if (!runId || (entry && entry.runId === runId)) return tabId;
   }
+  // The session map does not survive a browser restart. A panel that still
+  // knows the harvest tab id can control its run from that id alone.
+  if (hasRequested && !Object.keys(map).length) return requested;
   if (!runId) return null;
   try {
     const all = await new Promise((resolve) => {
@@ -496,10 +503,14 @@ async function startHarvest(payload, panelTabId) {
     await closeHarvestTab(tab.id);
     return { ok: false, error: 'no-content' };
   }
+  // ownerTab is the panel's tab id: the run record is keyed by the harvest
+  // tab, so the id travels with the run. Fall back to the sender's tab for a
+  // panel that does not send it yet.
+  const ownerTab = request.ownerTab != null ? request.ownerTab : panelTabId;
   try {
     const result = await chrome.tabs.sendMessage(tab.id, {
       type: 'sidesavant:catalog-run',
-      payload: { runId, mode: request.mode, maxPages: request.maxPages },
+      payload: { runId, mode: request.mode, maxPages: request.maxPages, ownerTab },
     });
     if (!result || result.ok === false) {
       await closeHarvestTab(tab.id);
@@ -536,17 +547,38 @@ async function stopHarvest(payload) {
     const run = await localGet(CATALOG_KEY + tabId);
     if (!run || run.status !== 'running') break;
     if (attempt === 11) {
-      run.status = 'stopped';
-      run.reason = 'stopped';
-      run.nextUrl = '';
-      run.updatedAt = Date.now();
-      await localSet(CATALOG_KEY + tabId, run);
+      await forceStopRun(tabId, runId);
       break;
     }
     await sleep(100);
   }
   await closeHarvestTab(tabId);
   return { ok: true, tabId };
+}
+
+// The harvest tab owns the run record and can write a page between our read
+// and our write. Re-read, and only force the stopped state when updatedAt
+// still matches what we based the decision on; retry on a newer record.
+async function forceStopRun(tabId, runId) {
+  const key = CATALOG_KEY + tabId;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const run = await localGet(key);
+    if (!run || run.status !== 'running') return;
+    if (runId && run.runId !== runId) return;
+    const seenAt = Number(run.updatedAt) || 0;
+    // Let an in-flight page write land before comparing again.
+    await sleep(50);
+    const current = await localGet(key);
+    if (!current || current.status !== 'running') return;
+    if (runId && current.runId !== runId) return;
+    if ((Number(current.updatedAt) || 0) !== seenAt) continue;
+    current.status = 'stopped';
+    current.reason = 'stopped';
+    current.nextUrl = '';
+    current.updatedAt = Date.now();
+    await localSet(key, current);
+    return;
+  }
 }
 
 async function pauseHarvest(payload) {
@@ -913,10 +945,30 @@ async function sweepPerTabKeys() {
         const dead = entry.numeric && !live.has(String(entry.tabId));
         const at = recordTime(value);
         const expired = entry.catalog && at > 0 && now - at > CATALOG_MAX_AGE_MS;
+        const run = entry.catalogRecord && value && typeof value === 'object' ? value : null;
+        const running = Boolean(run && run.status === 'running');
+        const holdsPages = running && Array.isArray(run.pages) && run.pages.length > 0;
+        // A running record that still holds pages is never deleted here: the
+        // harvest tab may be gone, but the panel in another tab still has to
+        // consume them. End the run honestly instead and keep the record; the
+        // day-old expiry is the backstop once it is no longer running.
+        if (holdsPages && (dead || expired)) {
+          if (dead) {
+            run.status = 'stopped';
+            run.reason = 'tab-closed';
+            run.nextUrl = '';
+            run.updatedAt = Date.now();
+            await area.set({ [key]: run });
+          } else {
+            // The tab is still open and may be writing a page: re-read and
+            // compare updatedAt instead of overwriting its last save.
+            await forceStopRun(entry.tabId, run.runId);
+          }
+          continue;
+        }
         // A finished run record from a closed harvest tab is kept until the
         // panel consumes its pages; the day-old expiry is the backstop.
-        const keepForPanel = entry.catalogRecord && value && typeof value === 'object'
-          && value.status && value.status !== 'running';
+        const keepForPanel = run && run.status && run.status !== 'running';
         if ((dead && !keepForPanel) || expired) stale.push(key);
       }
       if (stale.length) await area.remove(stale);

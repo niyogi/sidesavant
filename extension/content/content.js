@@ -1559,9 +1559,14 @@
     const ceiling = lib ? lib.CATALOG_MAX_PAGES : 100;
     const fallback = lib ? lib.CATALOG_DEFAULT_PAGES : 25;
     const maxPages = Math.max(1, Math.min(ceiling, Number.isFinite(requested) && requested > 0 ? requested : fallback));
+    // The tab that asked for the harvest, kept in the record so a later page
+    // load (or the panel) can still tell which tab owns it.
+    const requestedOwner = request.ownerTab == null || request.ownerTab === '' ? NaN : Number(request.ownerTab);
+    const ownerTab = Number.isInteger(requestedOwner) && requestedOwner >= 0 ? requestedOwner : null;
     const run = {
       runId: String(request.runId || ('r' + Date.now().toString(36))),
       mode: request.mode === 'items' ? 'items' : 'pages',
+      ownerTab,
       status: 'running',
       origin: originOfUrl(current),
       startUrl: current,
