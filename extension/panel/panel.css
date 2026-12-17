@@ -864,6 +864,44 @@ body {
   animation: spin .7s linear infinite;
 }
 
+/* ── Suggested replies ────────────────────────────────────────────────────── */
+
+.reply-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 2px;
+}
+
+.reply-chip {
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-family: var(--sans);
+  font-size: 10.5px;
+  line-height: 1.35;
+  padding: 4px 9px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.reply-chip:hover {
+  background: var(--cream);
+  border-color: var(--ink-2);
+  color: var(--ink);
+}
+
+.reply-chip:active {
+  background: var(--line-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reply-chip { transition: none; }
+}
+
 /* ── Action + error cards ────────────────────────────────────────────────── */
 
 .action-card {
@@ -2107,6 +2145,43 @@ kbd {
   flex-direction: column;
   gap: 9px;
   overflow: hidden;
+}
+
+.stack-link-form {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.stack-link-row {
+  display: flex;
+  gap: 5px;
+  min-width: 0;
+}
+
+.stack-link-input {
+  height: 32px;
+  font-family: var(--sans);
+  font-size: 11px;
+}
+
+.stack-link-row .ghost-btn {
+  flex: none;
+  height: 32px;
+  white-space: nowrap;
+}
+
+.stack-link-error {
+  margin: 0;
+  font-size: 9.5px;
+  line-height: 1.4;
+  color: var(--rust);
+  overflow-wrap: anywhere;
+}
+
+.stack-link-error[hidden] {
+  display: none;
 }
 
 .stack-filter-row {

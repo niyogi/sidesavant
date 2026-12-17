@@ -359,6 +359,13 @@
       </button>
     </header>
     <div class="sheet-body stack-sheet-body">
+      <form class="stack-link-form" id="stack-link-form" novalidate>
+        <div class="stack-link-row">
+          <input class="text-input stack-link-input" id="stack-link-input" type="url" placeholder="Paste a link…" autocomplete="off" spellcheck="false" aria-label="Link to add to the Stack" aria-describedby="stack-link-error">
+          <button class="ghost-btn stack-link-add" id="stack-link-add" type="submit">Add</button>
+        </div>
+        <p class="stack-link-error" id="stack-link-error" role="status" hidden></p>
+      </form>
       <div class="stack-filter-row">
         <input class="text-input stack-filter" id="stack-filter" type="search" placeholder="Filter open tabs…" autocomplete="off" spellcheck="false" aria-label="Filter open tabs">
         <button class="ghost-btn" id="stack-select-all" type="button" aria-pressed="false">Select all</button>
