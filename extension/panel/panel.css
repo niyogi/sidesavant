@@ -154,6 +154,33 @@ body {
   background: var(--paper);
 }
 
+.page-exclude {
+  width: 23px;
+  height: 23px;
+  border-radius: 7px;
+  flex: none;
+  color: var(--faint);
+}
+
+.page-exclude:hover {
+  background: var(--cream);
+  color: var(--ink);
+}
+
+.page-exclude[aria-pressed="false"] {
+  color: var(--orange);
+}
+
+.page-strip.excluded {
+  border-style: dashed;
+  background: var(--paper);
+}
+
+.page-strip.excluded .page-glyph,
+.page-strip.excluded .page-strip-text {
+  opacity: .55;
+}
+
 /* ── Context meter ──────────────────────────────────────────────────────── */
 
 .context-wrap {
@@ -637,6 +664,48 @@ body {
   font-family: var(--mono);
   font-size: 9.5px;
   opacity: .7;
+}
+
+.msg.user .bubble {
+  position: relative;
+}
+
+/* Save-prompt bookmark: absolutely placed beside the bubble so it never
+   shifts the message layout, and only visible on hover or keyboard focus. */
+.save-prompt {
+  position: absolute;
+  top: 50%;
+  left: -30px;
+  transform: translateY(-50%);
+  width: 25px;
+  height: 25px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--faint);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.msg.user:hover .save-prompt,
+.msg.user:focus-within .save-prompt,
+.save-prompt:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.save-prompt:hover {
+  background: var(--cream);
+  color: var(--ink);
+}
+
+@media (hover: none) {
+  .save-prompt {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .msg.assistant {
@@ -2083,6 +2152,152 @@ kbd {
   border: 1px solid #cfd8f5;
   border-radius: 999px;
   padding: 1px 4px;
+}
+
+/* ── Saved prompts sheet ─────────────────────────────────────────────────── */
+
+.prompts-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--faint);
+}
+
+.prompts-btn:hover {
+  color: var(--ink);
+}
+
+#prompts-sheet .sheet-body {
+  overflow: hidden;
+}
+
+.prompts-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.prompts-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.prompt-row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+}
+
+.prompt-item {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  padding: 9px 34px 9px 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.prompt-item:hover {
+  background: var(--cream);
+}
+
+.prompt-text {
+  font-family: var(--serif);
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--ink-2);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+
+.prompt-delete {
+  position: absolute;
+  top: 7px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: var(--faint);
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.prompt-row:hover .prompt-delete,
+.prompt-row:focus-within .prompt-delete {
+  opacity: 1;
+}
+
+.prompt-delete:hover {
+  background: var(--cream);
+  color: var(--ink);
+}
+
+@media (hover: none) {
+  .prompt-delete {
+    opacity: 1;
+  }
+}
+
+.prompts-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 20px 18px;
+  text-align: center;
+}
+
+.prompts-empty[hidden] {
+  display: none;
+}
+
+.prompts-empty-title {
+  margin: 0 0 6px;
+  font-family: var(--serif);
+  font-size: 17px;
+  color: var(--ink);
+}
+
+.prompts-empty-sub {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--faint);
+}
+
+.prompts-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 2px 2px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.prompts-clear:disabled {
+  opacity: .4;
+  pointer-events: none;
+}
+
+.prompts-note {
+  font-size: 9.5px;
+  color: var(--faint);
+  letter-spacing: .01em;
 }
 
 .history-empty {

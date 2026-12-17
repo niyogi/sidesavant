@@ -55,6 +55,13 @@
         <div class="page-domain" id="page-domain"></div>
       </div>
       <span class="context-badge" id="context-badge" hidden></span>
+      <button class="icon-btn page-exclude" id="page-exclude" type="button" aria-pressed="true" title="Include this page in context" aria-label="Include this page in context">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M1.8 8s2.2-3.6 6.2-3.6S14.2 8 14.2 8s-2.2 3.6-6.2 3.6S1.8 8 1.8 8z"/>
+          <circle cx="8" cy="8" r="1.7"/>
+          <path d="M2.6 2.6l10.8 10.8"/>
+        </svg>
+      </button>
       <div class="context-wrap">
         <button class="context-meter" id="context-meter" type="button" title="Context budget" aria-label="Context budget" aria-haspopup="dialog" aria-controls="context-popover" aria-expanded="false">
           <span class="context-track" aria-hidden="true"><span class="context-bar" id="context-bar"></span></span>
@@ -219,6 +226,12 @@
             <span class="model-note" title="Text and decisions run on your SubQ key">Savant</span>
           </div>
           <div class="composer-right">
+            <button class="icon-btn prompts-btn" id="prompts-btn" type="button" title="Saved prompts" aria-label="Saved prompts" aria-haspopup="dialog" aria-controls="prompts-sheet" aria-expanded="false">
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4.2 2.2h5.2v11.6L6.8 10.7l-2.6 3.1z"/>
+                <path d="M11.8 3.8h.4a1 1 0 0 1 1 1v9.9l-2.2-1.9"/>
+              </svg>
+            </button>
             <button class="send stop" type="button" id="stop-btn" aria-label="Stop" title="Stop" hidden>
               <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.2"/></svg>
             </button>
@@ -346,6 +359,27 @@
           <button class="ghost-btn history-clear" id="history-clear" type="button">Clear history</button>
         </div>
         <span class="history-note">Saved locally in this browser.</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="sheet-backdrop" id="prompts-backdrop" hidden></div>
+  <section class="sheet" id="prompts-sheet" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="prompts-title" inert>
+    <header class="sheet-head">
+      <h2 class="sheet-title" id="prompts-title">Saved prompts</h2>
+      <button class="icon-btn" id="prompts-close" type="button" aria-label="Close saved prompts">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body prompts-body">
+      <div class="prompts-list" id="prompts-list" role="group" aria-label="Saved prompts"></div>
+      <div class="prompts-empty" id="prompts-empty" hidden>
+        <p class="prompts-empty-title">No saved prompts yet.</p>
+        <p class="prompts-empty-sub">Hover one of your messages and tap the bookmark to keep it here.</p>
+      </div>
+      <div class="prompts-foot">
+        <button class="ghost-btn prompts-clear" id="prompts-clear" type="button">Clear all</button>
+        <span class="prompts-note">Saved locally in this browser.</span>
       </div>
     </div>
   </section>

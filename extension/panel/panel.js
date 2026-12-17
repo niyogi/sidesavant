@@ -28,10 +28,9 @@
   // The Stack fans out to many tabs, so the shared 20s ceiling replaces the
   // panel's old 8s assumption. The fallback keeps this file usable alone.
   const CONTEXT_WAIT_MS = (window.SideSavantContext && window.SideSavantContext.CONTEXT_WAIT_MS) || 8000;
-  // How long a probe result stays good. Opening the picker again inside this
-  // window re-renders from cache instead of touching every tab.
-  const STACK_TABS_TTL = 5 * 60 * 1000;
   const HISTORY_KEY = 'sidesavant:history';
+  const PROMPTS_KEY = 'sidesavant:prompts';
+  const MAX_PROMPTS = 50;
   const BUDGET_KEY = 'sidesavant:contextBudget';
   // Harvest runs live in their own tab; the run record is keyed by that tab id.
   const CATALOG_KEY = 'sidesavant:catalog:';
@@ -55,9 +54,11 @@
     historyBtn: $('history-btn'),
     settingsBtn: $('settings-btn'),
     closeBtn: $('close-btn'),
+    pageStrip: $('page-strip'),
     pageTitle: $('page-title'),
     pageDomain: $('page-domain'),
     contextBadge: $('context-badge'),
+    pageExclude: $('page-exclude'),
     chips: $('chips'),
     selectionChip: $('selection-chip'),
     chat: $('chat'),
@@ -85,6 +86,14 @@
     historyClear: $('history-clear'),
     newChat: $('new-chat'),
     newChatTop: $('new-chat-top'),
+    // Saved prompts
+    promptsBtn: $('prompts-btn'),
+    promptsBackdrop: $('prompts-backdrop'),
+    promptsSheet: $('prompts-sheet'),
+    promptsClose: $('prompts-close'),
+    promptsList: $('prompts-list'),
+    promptsEmpty: $('prompts-empty'),
+    promptsClear: $('prompts-clear'),
     apiKey: $('api-key'),
     revealKey: $('reveal-key'),
     saveKey: $('save-key'),
@@ -164,6 +173,7 @@
 
   const state = {
     page: null,
+    excludePage: false,
     messages: [],
     attachments: [],
     busy: false,
@@ -184,6 +194,8 @@
     conversationId: '',
     history: [],
     historyOpen: false,
+    prompts: [],
+    promptsOpen: false,
     authorized: false,
     switching: false,
     // The Stack: manifest metadata in memory, source text only in IndexedDB.
@@ -642,7 +654,22 @@
 
   // ── Page strip ────────────────────────────────────────────────────────────
 
+  // The toggle describes inclusion, so aria-pressed is true while the page is
+  // part of the request. The eye-off icon stays put; the label carries the
+  // state that a purely visual icon cannot.
+  function renderPageExclude() {
+    if (els.pageExclude) {
+      const included = !state.excludePage;
+      const label = included ? 'Include this page in context' : 'Excluded from context';
+      els.pageExclude.setAttribute('aria-pressed', String(included));
+      els.pageExclude.title = label;
+      els.pageExclude.setAttribute('aria-label', label);
+    }
+    if (els.pageStrip) els.pageStrip.classList.toggle('excluded', state.excludePage);
+  }
+
   function renderPage() {
+    renderPageExclude();
     const meta = state.page && state.page.meta;
     if (!meta) {
       els.pageTitle.textContent = 'This page';
@@ -656,7 +683,11 @@
     els.pageDomain.textContent = meta.domain || '';
     els.pageDomain.title = meta.url || '';
     const stats = state.page.stats;
-    if (stats && stats.words) {
+    if (state.excludePage) {
+      // The title and domain still say where you are; the word count would
+      // claim context the request no longer carries.
+      els.contextBadge.hidden = true;
+    } else if (stats && stats.words) {
       els.contextBadge.hidden = false;
       els.contextBadge.textContent = formatCount(stats.words) + ' words';
       els.contextBadge.title = stats.truncated
@@ -715,6 +746,16 @@
     const bubble = document.createElement('div');
     bubble.className = 'bubble';
     bubble.textContent = text || '';
+    if (text && text.trim()) {
+      const save = document.createElement('button');
+      save.type = 'button';
+      save.className = 'save-prompt';
+      save.title = 'Save prompt';
+      save.setAttribute('aria-label', 'Save prompt');
+      save.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 2.2h7.6v11.6L8 10.6l-3.8 3.2z"/></svg>';
+      save.addEventListener('click', () => { void savePrompt(text); });
+      bubble.appendChild(save);
+    }
     if (files && files.length) {
       const line = document.createElement('span');
       line.className = 'bubble-file';
@@ -1189,6 +1230,7 @@
           return item;
         }),
       createdAt: existing ? existing.createdAt : Date.now(),
+      excludePage: Boolean(state.excludePage),
       updatedAt: Date.now(),
     };
     // The worker is the single writer for the archive, so two tabs cannot
@@ -1364,6 +1406,187 @@
     }, 320);
   }
 
+  // ── Saved prompts ───────────────────────────────────────────────────────
+
+  let promptsBackdropTimer = null;
+
+  function normalizePrompts(value) {
+    const list = Array.isArray(value) ? value : [];
+    const seen = new Set();
+    const out = [];
+    for (const item of list) {
+      if (!item || typeof item.text !== 'string') continue;
+      const text = item.text.trim();
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      out.push({
+        id: typeof item.id === 'string' && item.id ? item.id : newId(),
+        text,
+        at: Number(item.at) || 0,
+      });
+      if (out.length >= MAX_PROMPTS) break;
+    }
+    return out;
+  }
+
+  function samePrompts(left, right) {
+    const a = Array.isArray(left) ? left : [];
+    const b = Array.isArray(right) ? right : [];
+    if (a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index += 1) {
+      if (a[index].id !== b[index].id || a[index].text !== b[index].text) return false;
+    }
+    return true;
+  }
+
+  async function loadPrompts() {
+    state.prompts = normalizePrompts(await storageGet('local', PROMPTS_KEY));
+    return state.prompts;
+  }
+
+  async function savePrompt(text) {
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    // Read the newest list first so a save in this panel does not clobber a
+    // prompt another open panel just wrote.
+    await loadPrompts();
+    const entry = { id: newId(), text: clean, at: Date.now() };
+    const next = [entry, ...state.prompts.filter((prompt) => prompt.text !== clean)].slice(0, MAX_PROMPTS);
+    if (!(await storageSet('local', PROMPTS_KEY, next))) {
+      toast('Could not save the prompt.');
+      return;
+    }
+    state.prompts = next;
+    if (state.promptsOpen) renderPrompts();
+    toast('Prompt saved.');
+  }
+
+  async function deletePrompt(id) {
+    const index = state.prompts.findIndex((prompt) => prompt.id === id);
+    const next = state.prompts.filter((prompt) => prompt.id !== id);
+    if (!(await storageSet('local', PROMPTS_KEY, next))) {
+      toast('Could not remove the prompt.');
+      return;
+    }
+    state.prompts = next;
+    renderPrompts();
+    if (state.promptsOpen) {
+      const deletes = els.promptsList.querySelectorAll('.prompt-delete');
+      const target = deletes[Math.min(Math.max(index, 0), deletes.length - 1)];
+      try { (target || els.promptsClose).focus(); } catch (_) { /* noop */ }
+    }
+    toast('Prompt removed.');
+  }
+
+  async function clearPrompts() {
+    if (!(state.prompts || []).length) return;
+    if (!(await storageSet('local', PROMPTS_KEY, []))) {
+      toast('Could not clear the prompts.');
+      return;
+    }
+    state.prompts = [];
+    renderPrompts();
+    toast('Saved prompts cleared.');
+    try { els.promptsClose.focus(); } catch (_) { /* noop */ }
+  }
+
+  function usePrompt(prompt) {
+    if (!prompt) return;
+    els.input.value = prompt.text;
+    autosize();
+    updateSendState();
+    void saveDraft();
+    closePrompts(false);
+    try {
+      els.input.focus();
+      els.input.setSelectionRange(prompt.text.length, prompt.text.length);
+    } catch (_) { /* noop */ }
+  }
+
+  function renderPrompts() {
+    els.promptsList.textContent = '';
+    const list = state.prompts || [];
+    els.promptsEmpty.hidden = list.length > 0;
+    if (els.promptsClear) els.promptsClear.disabled = list.length === 0;
+    for (const prompt of list) {
+      const row = document.createElement('div');
+      row.className = 'prompt-row';
+
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'prompt-item';
+      item.title = prompt.text;
+      const text = document.createElement('span');
+      text.className = 'prompt-text';
+      text.textContent = prompt.text;
+      item.appendChild(text);
+      item.addEventListener('click', () => usePrompt(prompt));
+
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'prompt-delete';
+      remove.textContent = '×';
+      remove.title = 'Delete prompt';
+      remove.setAttribute('aria-label', 'Delete prompt: ' + prompt.text.slice(0, 60));
+      remove.addEventListener('click', () => { void deletePrompt(prompt.id); });
+
+      row.append(item, remove);
+      els.promptsList.appendChild(row);
+    }
+  }
+
+  async function openPrompts() {
+    if (state.settingsOpen) closeSettings();
+    if (state.historyOpen) closeHistory();
+    clearTimeout(promptsBackdropTimer);
+    els.promptsBackdrop.hidden = false;
+    requestAnimationFrame(() => {
+      if (!state.promptsOpen) return;
+      els.promptsBackdrop.classList.add('open');
+      els.promptsSheet.classList.add('open');
+    });
+    els.promptsSheet.inert = false;
+    returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : els.promptsBtn;
+    if (appRoot) appRoot.inert = true;
+    els.promptsSheet.setAttribute('aria-hidden', 'false');
+    els.promptsBtn.setAttribute('aria-expanded', 'true');
+    state.promptsOpen = true;
+    // Read before rendering so the focus move below cannot be undone by a
+    // second render arriving from the storage callback.
+    await loadPrompts();
+    if (!state.promptsOpen) return;
+    renderPrompts();
+    setTimeout(() => {
+      if (!state.promptsOpen) return;
+      const first = els.promptsList.querySelector('.prompt-item');
+      (first || els.promptsClose).focus();
+    }, 260);
+  }
+
+  function closePrompts(restoreFocusToButton = true) {
+    if (!state.promptsOpen) return;
+    state.promptsOpen = false;
+    clearTimeout(promptsBackdropTimer);
+    els.promptsSheet.classList.remove('open');
+    els.promptsBackdrop.classList.remove('open');
+    if (appRoot) appRoot.inert = false;
+    const target = returnFocus;
+    returnFocus = null;
+    if (restoreFocusToButton) {
+      try {
+        (target && target.isConnected ? target : els.promptsBtn).focus();
+      } catch (_) {
+        try { els.promptsBtn.focus(); } catch (_) { /* noop */ }
+      }
+    }
+    els.promptsSheet.inert = true;
+    els.promptsBtn.setAttribute('aria-expanded', 'false');
+    els.promptsSheet.setAttribute('aria-hidden', 'true');
+    promptsBackdropTimer = setTimeout(() => {
+      els.promptsBackdrop.hidden = true;
+    }, 320);
+  }
+
   async function settleStream() {
     if (!state.busy && !state.sending) return;
     if (state.abort) state.abort.abort();
@@ -1388,9 +1611,11 @@
       state.conversationId = record.id;
       state.messages = (record.messages || []).map((message) => ({ ...message, at: message.at || Date.now() }));
       state.lastContextKey = '';
+      state.excludePage = Boolean(record.excludePage);
       state.contextAt = 0;
       state.autoUndoShown = false;
       renderConversation();
+      renderPage();
       await saveSession();
       closeHistory();
       toast(record.domain && previousDomain && record.domain !== previousDomain
@@ -1421,6 +1646,7 @@
       state.conversationId = newId();
       state.messages = [];
       state.lastContextKey = '';
+      state.excludePage = false;
       state.contextAt = 0;
       state.autoUndoShown = false;
       state.attachments = [];
@@ -1435,6 +1661,7 @@
       updateSendState();
       maybeShowEmpty();
       closeHistory();
+      renderPage();
       await saveSession();
       els.input.focus();
     } finally {
@@ -1478,6 +1705,15 @@
     ].filter((line) => line !== '').join('\n');
   }
 
+  // A page-context turn is the hidden message carrying the page block (or the
+  // slim identity a restored session keeps). Stack messages are hidden too, so
+  // stackRef is what tells them apart.
+  function isPageContextMessage(message) {
+    if (!message || !message.hidden) return false;
+    if (message.stackRef || message.error || message.notice) return false;
+    return message.pageText != null || message.apiContent != null || Boolean(message.contextKey);
+  }
+
   function addContextMessage(page) {
     if (!page || !page.text) return;
     const meta = page.meta || {};
@@ -1513,6 +1749,27 @@
     return state.page;
   }
 
+  // Excluding keeps the page information (title, domain) and any page block
+  // already in the conversation; buildApiMessages filters those out. Including
+  // again replaces them with one fresh block so the request cannot carry two
+  // copies of the same page.
+  async function setPageExcluded(excluded) {
+    const next = Boolean(excluded);
+    if (state.excludePage === next) return;
+    state.excludePage = next;
+    state.lastContextKey = '';
+    renderPage();
+    if (!next) {
+      const page = await ensureContext();
+      if (page && page.text) {
+        state.messages = state.messages.filter((message) => !isPageContextMessage(message));
+        addContextMessage(page);
+      }
+    }
+    updateContextMeter();
+    void saveSession();
+  }
+
   // The Stack's hidden message carries only a stackRef on disk. Its text is
   // read from IndexedDB here, at request-build time, and never stored in the
   // message, the session chat record, or history.
@@ -1522,6 +1779,9 @@
     const history = [];
     for (const m of state.messages) {
       if (m.error || m.notice) continue;
+      // Excluded page context stays in the conversation (re-including can use
+      // it again) but never reaches the request.
+      if (state.excludePage && isPageContextMessage(m)) continue;
       // The send-time plan may drop whole old turns and shrink page context
       // so the Stack still fits; the current user turn is never in it.
       if (plan && plan.drop.has(m)) continue;
@@ -1826,8 +2086,12 @@
     try {
       if (!(await ensureKey())) return;
 
-      const page = await ensureContext();
-      addContextMessage(page);
+      // An excluded page is not fetched for the send at all, so a slow or
+      // unresponsive page cannot delay the reply or produce an error.
+      if (!state.excludePage) {
+        const page = await ensureContext();
+        addContextMessage(page);
+      }
       syncStackMessage();
 
       state.attachments = state.attachments.filter((item) => !files.includes(item));
@@ -2000,6 +2264,7 @@
       const ok = await storageSet('session', SESSION_CHAT, {
         id: state.conversationId,
         messages: messagesForStorage(keep),
+        excludePage: Boolean(state.excludePage),
         updatedAt: Date.now(),
       });
       if (ok) {
@@ -2017,6 +2282,9 @@
 
   async function restoreSession() {
     const saved = await storageGet('session', SESSION_CHAT);
+    // The exclusion belongs to the conversation, so it is restored even when
+    // the record has no messages to render yet.
+    state.excludePage = Boolean(saved && saved.excludePage);
     if (saved && Array.isArray(saved.messages) && saved.messages.length) {
       state.conversationId = saved.id || '';
       state.messages = saved.messages;
@@ -2035,7 +2303,7 @@
       autosize();
       updateSendState();
     }
-    updateContextMeter();
+    renderPage();
   }
 
   async function saveDraft() {
@@ -2389,7 +2657,13 @@
     return state.stack.id;
   }
 
-  async function loadStack() {
+  // The boot read shares the stack chain: a manifest read that overlaps an add
+  // must not replace the sources the add already put in state.
+  function loadStack() {
+    return enqueueStack(loadStackNow);
+  }
+
+  async function loadStackNow() {
     const store = storeLib();
     if (!store) return;
     // Wait for the epoch sweep so a manifest from a previous browser session
@@ -2457,12 +2731,24 @@
     ));
   }
 
+  // Identity for a new source, unlike stackHasSource above (which harvest
+  // reconciliation uses to avoid re-adding a page by either key): a URL names
+  // a source, and the text hash only stands in when there is none (files, or a
+  // page that reported no URL). Two tabs on different URLs are two sources
+  // even when their text matches, so selecting three tabs cannot collapse
+  // into one tray row just because the pages read the same.
+  function stackHasIdenticalSource(url, hash) {
+    return state.stack.sources.some((source) => (
+      url ? source.url === url : Boolean(hash) && source.hash === hash
+    ));
+  }
+
   async function addStackSourceNow(input) {
     const text = String((input && input.text) || '');
     if (!text.trim()) return { added: false, reason: 'empty' };
     const hash = (input && input.hash) || contentHash(text);
     const url = String((input && input.url) || '');
-    if (stackHasSource(url, hash)) return { added: false, reason: 'duplicate' };
+    if (stackHasIdenticalSource(url, hash)) return { added: false, reason: 'duplicate' };
     const store = storeLib();
     if (!store) return { added: false, reason: 'storage' };
 
@@ -2960,7 +3246,7 @@
   }
 
   function selectedTabs() {
-    return state.stackTabs.filter((tab) => tab.checked && tab.available === true);
+    return state.stackTabs.filter((tab) => tab.checked && tab.available !== false);
   }
 
   function updateStackAdd() {
@@ -2981,7 +3267,7 @@
   }
 
   function updateSelectAll() {
-    const visible = filteredTabs().filter((tab) => tab.available === true);
+    const visible = filteredTabs().filter((tab) => tab.available !== false);
     const all = visible.length > 0 && visible.every((tab) => tab.checked);
     els.stackSelectAll.setAttribute('aria-pressed', String(all));
     els.stackSelectAll.textContent = all ? 'Clear all' : 'Select all';
@@ -3034,6 +3320,8 @@
     box.type = 'checkbox';
     box.addEventListener('change', () => {
       tab.checked = box.checked;
+      // The user's pick outranks the background queue.
+      if (box.checked && tab.status === 'checking') void probeTab(tab, 1);
       updateStackAdd();
       updateSelectAll();
     });
@@ -3070,7 +3358,9 @@
     if (!refs) return;
     const bad = tab.available === false;
     refs.box.checked = Boolean(tab.checked);
-    refs.box.disabled = tab.available !== true;
+    // A tab that is still being checked can already be picked: the read
+    // happens when the user adds it, so waiting would only slow them down.
+    refs.box.disabled = tab.available === false;
     refs.spin.hidden = !stackBusy(tab);
     refs.text.textContent = tab.title || ('Tab ' + (tab.index + 1));
     refs.text.title = tab.url || '';
@@ -3148,7 +3438,8 @@
     const stale = [];
     for (const tab of state.stackTabs) {
       const cached = state.stackTabCache[tab.tabId];
-      if (!force && cached && cached.at && Date.now() - cached.at < STACK_TABS_TTL) {
+      const unchanged = cached && cached.at && (!url || !cached.url || cached.url === url);
+      if (!force && unchanged) {
         tab.available = cached.available;
         tab.error = cached.error || '';
         tab.status = cached.available ? 'ready' : 'failed';
@@ -3192,6 +3483,8 @@
 
   // Probe one tab and fold the result into the row, the cache and the render.
   async function probeTab(tab, maxChars = 1) {
+    if (tab.probing) return null;
+    tab.probing = true;
     tab.status = 'reading';
     updateTabRow(tab);
     const reply = await readTab(tab.tabId, maxChars);
@@ -3217,6 +3510,7 @@
         at: Date.now(),
       };
     }
+    tab.probing = false;
     updateTabRow(tab);
     return reply;
   }
@@ -3503,6 +3797,7 @@
     const maxChars = contextConstant('PER_SOURCE_MAX_CHARS', 1000000);
     const failed = [];
     let added = 0;
+    let duplicates = 0;
     let done = 0;
     els.stackNote.textContent = '';
     state.readProgress = ids.map((tabId) => {
@@ -3552,11 +3847,22 @@
             truncated: reply.stats && reply.stats.truncated,
             hash: contentHash(text),
           });
-          if (result && result.added) added += 1;
-          if (entry) {
-            entry.status = 'done';
-            entry.detail = formatCount((reply.stats && reply.stats.words) || 0) + ' words'
-              + (reply.stats && reply.stats.truncated ? ' · trimmed' : '');
+          if (result && result.added) {
+            added += 1;
+            if (entry) {
+              entry.status = 'done';
+              entry.detail = formatCount((reply.stats && reply.stats.words) || 0) + ' words'
+                + (reply.stats && reply.stats.truncated ? ' · trimmed' : '');
+            }
+          } else if (entry) {
+            // A tab whose text is already in the Stack was read, not added:
+            // the row must not imply a new source.
+            const duplicate = Boolean(result && result.reason === 'duplicate');
+            if (duplicate) duplicates += 1;
+            entry.status = duplicate ? 'done' : 'error';
+            entry.detail = duplicate
+              ? 'already in the stack'
+              : (result && result.reason === 'storage' ? 'not saved' : 'not added');
           }
         } else if (entry) {
           entry.status = 'empty';
@@ -3591,7 +3897,8 @@
         showGrantNote(failed);
       } else {
         els.stackNote.textContent = added
-          ? 'Added ' + added + ' source' + (added === 1 ? '' : 's') + '.'
+          ? 'Added ' + added + ' source' + (added === 1 ? '' : 's')
+            + (duplicates ? ' · ' + duplicates + ' already in the stack.' : '.')
           : 'Those tabs were already in the stack.';
         if (added) toast('Added ' + added + ' source' + (added === 1 ? '' : 's') + ' to the stack.');
       }
@@ -3628,7 +3935,7 @@
     els.stackFilter.value = '';
     // Opening the picker again inside the TTL re-renders the cached rows; the
     // refresh icon (or an expired cache) is what actually touches the tabs.
-    if (state.stackTabs.length && Date.now() - state.stackTabsAt < STACK_TABS_TTL) {
+    if (state.stackTabs.length) {
       renderStackTabs();
       const failedTabs = state.stackTabs.filter((tab) => tab.available === false);
       if (failedTabs.length) showGrantNote(failedTabs);
@@ -4090,6 +4397,9 @@
     let tokens = estimate(SYSTEM_PROMPT);
     for (const message of state.messages) {
       if (message.error || message.stackRef || message.notice) continue;
+      // Excluded page context is not in the request, so the Stack must not lose
+      // room to it.
+      if (state.excludePage && isPageContextMessage(message)) continue;
       if (plan && plan.drop.has(message)) continue;
       if (plan && plan.page.has(message)) {
         tokens += estimate(plan.page.get(message));
@@ -4244,7 +4554,7 @@
 
     // Page context is the most expendable: the next send re-reads the page,
     // while a conversation turn is gone once it is dropped.
-    const pageMessages = state.messages.filter((message) => (
+    const pageMessages = state.excludePage ? [] : state.messages.filter((message) => (
       message.hidden && !message.stackRef && !message.error
       && (message.pageText != null || message.apiContent)
     ));
@@ -4425,7 +4735,18 @@
       tokens: estimate(SYSTEM_PROMPT),
       color: CONTEXT_COLORS.system,
     }];
-    if (state.page) {
+    if (state.excludePage) {
+      // Zero sent, but still one named row: the page is excluded, not lost.
+      const held = state.page ? estimate(pageContextContent(state.page)) : 0;
+      parts.push({
+        key: 'page',
+        label: 'This page · excluded',
+        tokens: 0,
+        held,
+        excluded: true,
+        color: CONTEXT_COLORS.page,
+      });
+    } else if (state.page) {
       const pageTokens = estimate(pageContextContent(state.page));
       if (pageTokens) parts.push({ key: 'page', label: 'This page', tokens: pageTokens, color: CONTEXT_COLORS.page });
     }
@@ -4528,7 +4849,7 @@
 
     els.contextList.replaceChildren();
     for (const part of parts) {
-      if (!part.tokens && !part.held) continue;
+      if (!part.tokens && !part.held && !part.excluded) continue;
       const row = document.createElement('div');
       const label = document.createElement('span');
       label.textContent = part.label;
@@ -4645,6 +4966,10 @@
     if (state.abort) state.abort.abort();
   });
 
+  if (els.pageExclude) {
+    els.pageExclude.addEventListener('click', () => { void setPageExcluded(!state.excludePage); });
+  }
+
   els.settingsBtn.addEventListener('click', () => openSettings());
   els.settingsClose.addEventListener('click', closeSettings);
   els.settingsBackdrop.addEventListener('click', closeSettings);
@@ -4679,10 +5004,15 @@
 
   trapTab(els.settingsSheet, () => state.settingsOpen);
   trapTab(els.historySheet, () => state.historyOpen);
+  trapTab(els.promptsSheet, () => state.promptsOpen);
 
   els.historyBtn.addEventListener('click', openHistory);
   els.historyClose.addEventListener('click', closeHistory);
   els.historyBackdrop.addEventListener('click', closeHistory);
+  els.promptsBtn.addEventListener('click', openPrompts);
+  els.promptsClose.addEventListener('click', () => closePrompts());
+  els.promptsBackdrop.addEventListener('click', () => closePrompts());
+  if (els.promptsClear) els.promptsClear.addEventListener('click', () => { void clearPrompts(); });
   els.newChat.addEventListener('click', () => { void newChat(); });
   if (els.historyClear) els.historyClear.addEventListener('click', () => { void clearHistory(); });
   if (els.newChatTop) els.newChatTop.addEventListener('click', () => { void newChat(); });
@@ -4891,6 +5221,9 @@
     } else if (state.historyOpen) {
       event.preventDefault();
       closeHistory();
+    } else if (state.promptsOpen) {
+      event.preventDefault();
+      closePrompts();
     } else if (state.stackOpen) {
       event.preventDefault();
       closeStackSheet();
@@ -4950,6 +5283,13 @@
           if (state.historyOpen) renderHistory();
         }
       }
+      if (changes[PROMPTS_KEY]) {
+        const next = normalizePrompts(changes[PROMPTS_KEY].newValue);
+        if (!samePrompts(state.prompts, next)) {
+          state.prompts = next;
+          if (state.promptsOpen) renderPrompts();
+        }
+      }
       handleHarvestStorage(changes);
     });
   } catch (_) {
@@ -4998,6 +5338,7 @@
     updateSendState();
     await restoreAttachments();
     state.history = (await storageGet('local', HISTORY_KEY)) || [];
+    await loadPrompts();
     await restoreSession();
     await initStack();
     if (!state.conversationId) state.conversationId = newId();
