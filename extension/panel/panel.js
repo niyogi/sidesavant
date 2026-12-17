@@ -884,7 +884,10 @@
 
   function renderStoredMessage(message) {
     if (!message || message.hidden) return;
-    if (message.role === 'user') appendUserBubble(message.displayText || message.text, message.files);
+    // A Stack-command confirmation is a notice, not a turn: it keeps its place
+    // in the session record but is never sent as a user or assistant message.
+    if (message.notice) addContextNote(message.text);
+    else if (message.role === 'user') appendUserBubble(message.displayText || message.text, message.files);
     else if (message.role === 'assistant') appendAssistantMessage(message.text, message.suggestions);
   }
 
@@ -1167,7 +1170,7 @@
 
   async function saveHistory() {
     if (!state.conversationId) return;
-    if (!state.messages.some((m) => !m.hidden)) return;
+    if (!state.messages.some((m) => !m.hidden && !m.notice)) return;
     const existing = (state.history || []).find((record) => record.id === state.conversationId);
     const meta = (state.page && state.page.meta) || {};
     const record = {
@@ -1176,7 +1179,7 @@
       url: (existing && existing.url) || meta.url || '',
       domain: (existing && existing.domain) || meta.domain || '',
       messages: state.messages
-        .filter((m) => !m.hidden)
+        .filter((m) => !m.hidden && !m.notice)
         .slice(-40)
         .map((m) => {
           const item = { role: m.role, text: m.text, displayText: m.displayText, files: m.files, at: m.at };
@@ -1516,7 +1519,7 @@
     const plan = state.sendTrim;
     const history = [];
     for (const m of state.messages) {
-      if (m.error) continue;
+      if (m.error || m.notice) continue;
       // The send-time plan may drop whole old turns and shrink page context
       // so the Stack still fits; the current user turn is never in it.
       if (plan && plan.drop.has(m)) continue;
@@ -2800,8 +2803,6 @@
 
   async function runStackCommand(text, urls) {
     hideEmpty();
-    appendUserBubble(text, []);
-    state.messages.push({ role: 'user', text, displayText: text, at: Date.now() });
     if (els.input.value.trim() === text) {
       els.input.value = '';
       autosize();
@@ -2821,9 +2822,12 @@
         + added.map((item) => item.source.title || item.source.domain || item.url).join(', ') + '.');
     }
     for (const item of failed) lines.push('Could not add ' + item.url + ': ' + item.error);
-    const reply = lines.join('\n\n') || 'Nothing was added.';
-    appendAssistantMessage(reply);
-    state.messages.push({ role: 'assistant', text: reply, at: Date.now() });
+    const reply = (lines.join(' ') || 'Nothing was added.') + ' Not sent to the model.';
+    // The confirmation is a notice, not a turn: it stays in the session record
+    // (so a reload keeps it) but buildApiMessages skips it and saveHistory does
+    // not archive it.
+    addContextNote(reply);
+    state.messages.push({ role: 'assistant', notice: true, text: reply, at: Date.now() });
     updateContextMeter();
     void saveSession();
   }
@@ -4078,7 +4082,7 @@
   function otherContextTokens(plan, includeDraft = true) {
     let tokens = estimate(SYSTEM_PROMPT);
     for (const message of state.messages) {
-      if (message.error || message.stackRef) continue;
+      if (message.error || message.stackRef || message.notice) continue;
       if (plan && plan.drop.has(message)) continue;
       if (plan && plan.page.has(message)) {
         tokens += estimate(plan.page.get(message));
@@ -4255,7 +4259,7 @@
       let group = null;
       for (let index = 0; index < current; index += 1) {
         const message = state.messages[index];
-        if (message.hidden || message.error) continue;
+        if (message.hidden || message.error || message.notice) continue;
         if (!group || message.role === 'user') {
           group = [];
           groups.push(group);
