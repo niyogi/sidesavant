@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SideSavant changelog</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+@font-face { font-family: 'Timeless Serif'; src: url('fonts/TimelessSerifVF.woff2') format('woff2'); font-weight: 200 900; font-display: swap; }
+@font-face { font-family: 'Timeless Sans'; src: url('fonts/TimelessSansVF.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
+:root { --paper: #faf9f6; --cream: #f0ede8; --ink: #141311; --ink-2: #5c574f; --line: #d8d2c9; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font-family: 'Timeless Sans', sans-serif; -webkit-font-smoothing: antialiased; }
+.wrap { max-width: 720px; margin: 0 auto; padding: 56px 24px 96px; }
+.top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 48px; }
+.brand { font-family: 'Timeless Serif', serif; font-size: 20px; }
+.brand em { font-style: italic; }
+.back { color: var(--ink-2); text-decoration: none; font-size: 13px; }
+.back:hover { color: var(--ink); }
+h1 { font-family: 'Timeless Serif', serif; font-weight: 300; font-size: 44px; letter-spacing: -0.02em; margin: 0 0 8px; }
+.lede { color: var(--ink-2); font-size: 15px; margin: 0 0 40px; }
+h2 { font-family: 'Timeless Serif', serif; font-weight: 400; font-size: 26px; margin: 44px 0 12px; padding-top: 20px; border-top: 1px solid var(--line); }
+h2:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
+h3 { font-size: 13px; font-weight: 600; letter-spacing: .02em; margin: 26px 0 8px; }
+ul { margin: 0 0 14px; padding-left: 18px; }
+li { margin: 0 0 6px; font-size: 14px; line-height: 1.55; color: var(--ink-2); }
+li strong, p strong { color: var(--ink); font-weight: 600; }
+p { font-size: 14px; line-height: 1.55; color: var(--ink-2); }
+code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: var(--cream); padding: 1px 4px; border-radius: 3px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top"><span class="brand">Side<em>Savant</em></span><a class="back" href="index.html">Back</a></div>
+  <h1>Changelog</h1>
+  <p class="lede">What changed in each version of the extension.</p>
+<p>All notable changes to SideSavant are recorded here. The extension version lives in <code>extension/manifest.json</code>, and the download package is rebuilt with <code>python3 scripts/build.py</code>.</p>
+<h2>0.2.0 - the Stack, MCP and a larger panel</h2>
+<h3>The Stack</h3>
+<ul><li>Gather sources from any number of open tabs, a harvested catalog, or dropped</li></ul>
+<p>files, then ask one question across all of them in a single request.</p>
+<ul><li>PDFs are read with a bundled pdf.js build (no remote code).</li><li>A context meter shows what a request will carry, broken down by source, with</li></ul>
+<p>trimmed sources labelled honestly.</p>
+<ul><li>Budget defaults to 1M tokens against SubQ Savant's 4M-token window, clamped</li></ul>
+<p>with a safety margin. Per-source allocation runs in token space, so text in any language is sized fairly.</p>
+<ul><li>Sources are stored locally: text in IndexedDB, a small manifest in session</li></ul>
+<p>storage. Stack text never enters chat records or history.</p>
+<h3>Harvest</h3>
+<ul><li>Catalog harvesting runs in a background tab, so the page you are reading is</li></ul>
+<p>never refreshed out from under you.</p>
+<ul><li>Modes: links on this page, or follow pagination.</li><li>Pause, resume and stop; stopping keeps everything already collected.</li><li>Runs survive navigation and are reconciled into the Stack as pages arrive.</li></ul>
+<h3>MCP</h3>
+<ul><li>Import an <code>mcpServers</code> JSON object in Settings to add remote MCP servers</li></ul>
+<p>(HTTP/SSE only; a browser extension cannot run stdio servers).</p>
+<ul><li>Each server lists its connection state and tools, and can be disconnected</li></ul>
+<p>through a confirmation dialog.</p>
+<ul><li>Tools are offered to the model in the conversation, executed with the</li></ul>
+<p>result fed back, and calls that are not read-only ask before running.</p>
+<ul><li>Header values are never shown in the UI, logged, or written to history.</li></ul>
+<h3>Panel</h3>
+<ul><li>Text size S / M / L (M is the new default), persisted and synced across</li></ul>
+<p>panels.</p>
+<ul><li>Saved prompts: hover your own message to bookmark it, then pick it from the</li></ul>
+<p>sheet next to send; saved prompts can also be deleted there.</p>
+<ul><li>Exclude the current page from a conversation.</li><li>Suggested replies after an answer, with a Snap-ranked fallback when the model</li></ul>
+<p>offers none; clicking one sends it.</p>
+<ul><li>Natural-language Stack commands ("add &lt;url&gt; to the stack"), a manual link</li></ul>
+<p>form, and a confirmation notice that is never sent to the model.</p>
+<ul><li>New chat from the top bar.</li></ul>
+<h3>Fixes</h3>
+<ul><li>Stack sources dedupe by URL, so tabs with identical text no longer collapse</li></ul>
+<p>into one.</p>
+<ul><li>Harvested pages are no longer lost when the panel remounts mid-run, and a</li></ul>
+<p>cleared Stack is no longer resurrected by a finished run.</p>
+<ul><li>Attached files and Stack sources can no longer close their untrusted-data</li></ul>
+<p>blocks early.</p>
+<ul><li>A paused harvest is no longer mistaken for a stalled one, and a closed owner</li></ul>
+<p>tab stops its harvest.</p>
+<ul><li>Runs are stamped per browser session, so a reused tab id cannot resume or</li></ul>
+<p>adopt another run after a restart.</p>
+<ul><li>The agent's <code>select</code> actions carry their value instead of choosing the first</li></ul>
+<p>option, and question answers dispatch the right kind for selects, checkboxes and contenteditable fields.</p>
+<ul><li>Link and PDF reads are bounded, binary bodies are rejected instead of stored</li></ul>
+<p>as text, and PDF extraction has a time box.</p>
+<ul><li>The context meter counts what is actually sent, and a reply cut off at the</li></ul>
+<p>length limit is reported instead of looking complete.</p>
+<h3>Site</h3>
+<ul><li>Open Graph and Twitter card metadata with a 1200x630 preview image</li></ul>
+<p>(<code>www/og.png</code>).</p>
+<h2>0.1.0</h2>
+<ul><li>Initial public build: page-side panel on every tab, chat with the page,</li></ul>
+<p>opt-in ad stripping and legal summaries, history, attachments, selection picker and browser-use.</p>
+</div>
+</body>
+</html>

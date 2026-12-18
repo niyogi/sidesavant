@@ -844,6 +844,18 @@
     const style = document.createElement('style');
     style.textContent = `
       :host { all: initial; }
+      @font-face {
+        font-family: 'Timeless Sans';
+        src: url('${chrome.runtime.getURL('fonts/TimelessSansVF.woff2')}') format('woff2');
+        font-weight: 100 900;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'Timeless Serif';
+        src: url('${chrome.runtime.getURL('fonts/TimelessSerifVF.woff2')}') format('woff2');
+        font-weight: 200 900;
+        font-display: swap;
+      }
       .ring {
         position: fixed; border: 2px solid #0834bc; border-radius: 4px;
         box-shadow: 0 0 0 3px rgba(8,52,188,.14); pointer-events: none;
@@ -1938,6 +1950,18 @@
     const style = document.createElement('style');
     style.textContent = `
       :host { all: initial; }
+      @font-face {
+        font-family: 'Timeless Sans';
+        src: url('${chrome.runtime.getURL('fonts/TimelessSansVF.woff2')}') format('woff2');
+        font-weight: 100 900;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'Timeless Serif';
+        src: url('${chrome.runtime.getURL('fonts/TimelessSerifVF.woff2')}') format('woff2');
+        font-weight: 200 900;
+        font-display: swap;
+      }
       .wrap {
         position: absolute; inset: 0;
         pointer-events: auto;
@@ -2117,7 +2141,7 @@
   // ── Selection picker ──────────────────────────────────────────────────────
   // Select text, then hover the small S at the end of the selection. It opens
   // into one action: Explain this. The picker is its own closed shadow root so
-  // page CSS cannot touch it, and it uses system faces at this tiny size.
+  // page CSS cannot touch it, and it uses the bundled Timeless faces.
 
   let pickerHost = null;
   let pickerButton = null;
@@ -2143,6 +2167,18 @@
     const style = document.createElement('style');
     style.textContent = `
       :host { all: initial; }
+      @font-face {
+        font-family: 'Timeless Sans';
+        src: url('${chrome.runtime.getURL('fonts/TimelessSansVF.woff2')}') format('woff2');
+        font-weight: 100 900;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'Timeless Serif';
+        src: url('${chrome.runtime.getURL('fonts/TimelessSerifVF.woff2')}') format('woff2');
+        font-weight: 200 900;
+        font-display: swap;
+      }
       .picker {
         box-sizing: border-box;
         pointer-events: auto;
@@ -2151,7 +2187,7 @@
         max-width: 27px; overflow: hidden; white-space: nowrap;
         border: 1px solid #d8d2c9; border-radius: 999px;
         background: #f0ede8; color: #141311;
-        font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif;
+        font-family: 'Timeless Sans', sans-serif;
         font-size: 11px; line-height: 1;
         box-shadow: 0 2px 10px rgba(20,19,17,.16);
         cursor: pointer;
@@ -2160,7 +2196,7 @@
       .mark {
         width: 15px; flex: none;
         display: inline-flex; align-items: center; justify-content: center;
-        font-family: 'Iowan Old Style', Palatino, Georgia, serif;
+        font-family: 'Timeless Serif', serif;
         font-size: 15px; padding-top: 1px;
       }
       .label {

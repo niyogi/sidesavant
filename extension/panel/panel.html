@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-text-size="m">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -307,6 +307,17 @@
 
       <div class="rule"></div>
 
+      <div class="text-size-block">
+        <span class="field-label" id="text-size-label">Text size</span>
+        <div class="text-size-control" id="text-size" role="group" aria-labelledby="text-size-label">
+          <button class="text-size-option" type="button" data-size="s" aria-pressed="false" aria-label="Small" title="Small">S</button>
+          <button class="text-size-option" type="button" data-size="m" aria-pressed="true" aria-label="Medium" title="Medium">M</button>
+          <button class="text-size-option" type="button" data-size="l" aria-pressed="false" aria-label="Large" title="Large">L</button>
+        </div>
+      </div>
+
+      <div class="rule"></div>
+
       <div class="budget-block">
         <div class="prefs-head">
           <span class="field-label" id="budget-title">Context budget</span>
@@ -316,6 +327,27 @@
         <div class="budget-row">
           <div class="budget-presets" id="budget-presets" role="group" aria-labelledby="budget-title" aria-describedby="budget-help"></div>
           <span class="budget-value" id="budget-value">1M</span>
+        </div>
+      </div>
+
+      <div class="rule"></div>
+
+      <div class="mcp-block">
+        <label class="field-label" for="mcp-json">MCP servers</label>
+        <p class="field-help" id="mcp-help">Paste an <code>mcpServers</code> JSON object to add remote MCP servers. Only HTTP and SSE servers work in a browser extension.</p>
+        <textarea class="mcp-json" id="mcp-json" rows="5" spellcheck="false" autocomplete="off" aria-describedby="mcp-help mcp-error" placeholder='{ "mcpServers": { "example": { "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer <token>" } } } }'></textarea>
+        <div class="mcp-actions">
+          <button class="primary-btn" id="mcp-import" type="button">Import</button>
+          <span class="mcp-error" id="mcp-error" role="status" hidden></span>
+        </div>
+        <div class="mcp-servers" id="mcp-servers" role="group" aria-label="MCP servers"></div>
+        <div class="confirm mcp-confirm" id="mcp-confirm" role="alertdialog" aria-labelledby="mcp-confirm-name" aria-describedby="mcp-confirm-copy" hidden>
+          <p class="confirm-title" id="mcp-confirm-name"></p>
+          <p class="confirm-copy" id="mcp-confirm-copy">Disconnecting removes this server and the tools it provides from SideSavant.</p>
+          <div class="confirm-actions">
+            <button class="ghost-btn" id="mcp-confirm-cancel" type="button">Cancel</button>
+            <button class="primary-btn" id="mcp-confirm-disconnect" type="button">Disconnect</button>
+          </div>
         </div>
       </div>
 
@@ -472,6 +504,7 @@
   <script src="../common/crawl.js"></script>
   <script src="store.js"></script>
   <script src="pdf.js"></script>
+  <script src="mcp.js"></script>
   <script src="panel.js"></script>
 </body>
 </html>
