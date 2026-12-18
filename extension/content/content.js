@@ -1296,6 +1296,11 @@
 
   let catalogBusy = false;
   let catalogPending = null;
+  // The browser session stamp (owned by the background in storage.session).
+  // A run record survives a restart in storage.local, so a record stamped by
+  // another session must never be resumed here, even if its tab id was reused.
+  let sessionId = null;
+  let sessionChecked = false;
 
   function localSet(values) {
     return new Promise((resolve, reject) => {
@@ -1436,11 +1441,22 @@
 
   // ── Catalog run ──────────────────────────────────────────────────────────
 
+  // Resolve this page's tab id and browser session stamp together. The
+  // background answers both from the sender, and content scripts cannot read
+  // storage.session themselves. A failed lookup is retried by the next call.
+  async function ensureSessionId() {
+    if (sessionId) return sessionId;
+    if (sessionChecked) return null;
+    const info = await whoami();
+    if (!info) return null;
+    sessionChecked = true;
+    if (tabId == null && info.tabId != null) tabId = info.tabId;
+    if (info.sessionId) sessionId = String(info.sessionId);
+    return sessionId;
+  }
+
   async function readCatalogRun() {
-    if (tabId == null) {
-      const info = await whoami();
-      if (info && info.tabId != null) tabId = info.tabId;
-    }
+    if (tabId == null) await ensureSessionId();
     if (tabId == null) return null;
     const got = await localGet(CATALOG_KEY + tabId);
     const run = got && got[CATALOG_KEY + tabId];
@@ -1563,10 +1579,18 @@
     // load (or the panel) can still tell which tab owns it.
     const requestedOwner = request.ownerTab == null || request.ownerTab === '' ? NaN : Number(request.ownerTab);
     const ownerTab = Number.isInteger(requestedOwner) && requestedOwner >= 0 ? requestedOwner : null;
+    // The background stamps the run with the session it started in. The legacy
+    // panel path has no stamp in its message, so ask for this page's instead.
+    const stamp = String(request.sessionId || (await ensureSessionId()) || '');
+    if (stamp && !sessionId) {
+      sessionId = stamp;
+      sessionChecked = true;
+    }
     const run = {
       runId: String(request.runId || ('r' + Date.now().toString(36))),
       mode: request.mode === 'items' ? 'items' : 'pages',
       ownerTab,
+      sessionId: stamp,
       status: 'running',
       origin: originOfUrl(current),
       startUrl: current,
@@ -1847,18 +1871,26 @@
         return;
       }
       // A record from an earlier browser session can still say 'running', and
-      // its tab id may now belong to a different page. Only a recently touched
-      // run is trusted to continue; an older one is marked stale, never used
-      // to navigate.
+      // its tab id may now belong to a different page. A stamp that is not this
+      // session's is decisive; without one, only a recently touched run is
+      // trusted to continue. Either way it is marked stale, never used to
+      // navigate.
+      const stamp = await ensureSessionId();
+      const foreign = Boolean(run.sessionId && stamp && run.sessionId !== stamp);
       const updatedAt = Number(run.updatedAt) || Number(run.startedAt) || 0;
-      if (!updatedAt || Date.now() - updatedAt > CATALOG_RESUME_MAX_MS) {
-        run.status = 'error';
-        run.reason = 'stale';
-        run.nextUrl = '';
+      if (foreign || !updatedAt || Date.now() - updatedAt > CATALOG_RESUME_MAX_MS) {
+        // A new harvest can start in this reused tab while the page loads:
+        // only close out the record that was actually judged.
+        const latest = await readCatalogRun();
+        if (!latest || latest.runId !== run.runId) return;
+        latest.status = 'error';
+        latest.reason = 'stale';
+        latest.nextUrl = '';
         try {
-          await writeCatalogRun(run);
+          await writeCatalogRun(latest);
         } catch (_) {
-          if (tabId != null) await localRemove(CATALOG_KEY + tabId);
+          const still = await readCatalogRun();
+          if (still && still.runId === run.runId && tabId != null) await localRemove(CATALOG_KEY + tabId);
         }
         if (tabId != null) await localRemove(CATALOG_STOP_KEY + tabId);
         return;
@@ -1878,7 +1910,7 @@
       try {
         chrome.runtime.sendMessage({ type: 'sidesavant:whoami' }, (response) => {
           void chrome.runtime.lastError;
-          resolve(response && response.tabId != null ? response : null);
+          resolve(response && (response.tabId != null || response.sessionId) ? response : null);
         });
       } catch (_) {
         resolve(null);

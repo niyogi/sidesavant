@@ -265,7 +265,12 @@
     }
     starting = true;
     try {
-      if (running || task) return false;
+      if (running || task) {
+        bridge.toast(task && task.status === 'paused'
+          ? 'Resume or discard the paused task first.'
+          : 'A page task is already in progress.');
+        return false;
+      }
       if (await handOffToNewTab(text)) return true;
       task = newTask(text);
       agentStatus = 'Getting ready…';
@@ -298,6 +303,14 @@
       return;
     }
     if (!['running', 'navigating', 'paused'].includes(task.status)) return;
+    if ((task.steps || []).length >= A.MAX_STEPS) {
+      // Resuming would hit the cap on the very next turn and burn a resume.
+      task.status = 'paused';
+      agentStatus = 'Step limit reached. Start a new task or discard this one.';
+      await saveTask();
+      render();
+      return;
+    }
     if (task.resumeCount >= 10) {
       task.status = 'paused';
       agentStatus = 'Paused after several resumes. Start a new task or discard this one.';
@@ -354,7 +367,7 @@
         if (signal.aborted) break;
         if (task.steps.length >= A.MAX_STEPS) {
           task.status = 'paused';
-          agentStatus = 'Step limit reached. Resume if you want me to keep going.';
+          agentStatus = 'Step limit reached. Start a new task or discard this one.';
           break;
         }
         if (task.noProgress >= 3) {
@@ -508,7 +521,7 @@
             target: picked.summary,
             origin: snapshot.meta.domain,
             sensitive: picked.sensitive,
-            valuePreview: action.kind === 'type' && !picked.sensitive ? action.value.slice(0, 100) : '',
+            valuePreview: ['type', 'select'].includes(action.kind) && !picked.sensitive ? action.value.slice(0, 100) : '',
           };
           // The value is deliberately memory-only. A reload loses it and the
           // confirm path asks again instead of typing something stale.
@@ -585,6 +598,10 @@
   async function dispatch(action, picked, snapshot, signal, confirmed) {
     if (!task || (signal && signal.aborted)) return;
     let valueRef = '';
+    // Typed text is relayed through storage, never through the page-visible
+    // message channel. A select's option label is not typed text, and the
+    // executor's select branch reads payload.value (it does not resolve
+    // valueRef), so the select value travels in the payload.
     if (action.kind === 'type' && action.value) {
       valueRef = 'v' + newId();
       const staged = await localSet('sidesavant:actvalue:' + valueRef, { value: action.value, at: Date.now() });
@@ -619,7 +636,7 @@
         snapshotId: snapshot.snapshotId,
         kind: action.kind,
         elementId: picked.id,
-        value: '',
+        value: action.kind === 'select' ? action.value : '',
         valueRef,
         intent: action.intent,
         sensitiveAllowed: Boolean(confirmed),
@@ -755,8 +772,10 @@
     const clickable = tag === 'button' || tag === 'a' || tag === 'summary'
       || (tag === 'input' && ['button', 'submit', 'checkbox', 'radio', 'image', 'reset'].includes(type))
       || ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'option'].includes(role);
-    const typable = Boolean(element.editable)
-      && (tag === 'input' || tag === 'textarea' || ['textbox', 'searchbox'].includes(role));
+    // editable already means input, textarea, or contenteditable. A plain
+    // contenteditable has no textbox role, but the executor types into it with
+    // insertText, so it must count as typable here.
+    const typable = Boolean(element.editable);
     const selectable = tag === 'select';
     if (kind === 'click') return clickable;
     if (kind === 'submit') return clickable || tag === 'input';
@@ -924,6 +943,16 @@
     void runLoop();
   }
 
+  // The field type comes from the planner, so map it to the executor action
+  // that actually works: a dropdown needs select, a checkbox/radio needs a
+  // click, everything else types (contenteditable goes through insertText).
+  function fieldKind(field) {
+    const type = String((field && field.type) || '').toLowerCase();
+    if (/(^|\b)(select|dropdown|combobox|listbox|option)(\b|$)/.test(type)) return 'select';
+    if (/(^|\b)(checkbox|radio|toggle|switch|boolean)(\b|$)/.test(type)) return 'click';
+    return 'type';
+  }
+
   async function fillPending(signal) {
     if (!pendingValues) return;
     const work = pendingValues;
@@ -934,17 +963,19 @@
       const snapshot = await bridge.request('page:agent-snapshot', 'page:agent-snapshot', {}, 12000);
       if (signal.aborted) return;
       if (!snapshot) break;
+      const kind = fieldKind(field);
+      const verb = kind === 'select' ? 'Choose ' : kind === 'click' ? 'Toggle ' : 'Fill ';
       const picked = await selectElement({
-        kind: 'type',
-        intent: 'fill the ' + field.label + ' field',
+        kind,
+        intent: verb.toLowerCase() + 'the ' + field.label + ' field',
         target: field.label + ' ' + field.type,
         value: answer.value,
       }, snapshot, signal);
       if (!picked.ok) {
         task.steps.push({
           n: task.steps.length + 1,
-          intent: 'Fill ' + field.label,
-          kind: 'type',
+          intent: verb + field.label,
+          kind,
           target: '?',
           result: picked.error,
           url: snapshot.meta.url,
@@ -953,8 +984,8 @@
         continue;
       }
       await dispatch({
-        kind: 'type',
-        intent: 'Fill ' + field.label,
+        kind,
+        intent: verb + field.label,
         target: field.label,
         value: answer.value,
       }, picked, snapshot, signal, answer.sensitive);
@@ -992,9 +1023,9 @@
       return;
     }
 
-    if (confirm.action && confirm.action.kind === 'type' && !value) {
+    if (confirm.action && ['type', 'select'].includes(confirm.action.kind) && !value) {
       current.status = 'paused';
-      agentStatus = 'The text for that field was not kept. Resume and I will ask again.';
+      agentStatus = 'The value for that field was not kept. Resume and I will ask again.';
       await saveTask();
       render();
       return;
@@ -1024,8 +1055,13 @@
   // task there; that tab's content script reopens the panel and resumes.
 
   function goalTarget(goal) {
-    const text = String(goal || '');
-    const urlMatch = text.match(/https?:\/\/[^\s"'<>]+/i);
+    const text = String(goal || '').trim();
+    // A URL is the task's destination only when it opens the goal, optionally
+    // after a leading navigation phrase. A URL mentioned later ("… then go to
+    // …") is a step in the task, not a reason to leave this tab.
+    const nav = text.match(/^(?:please\s+)?(?:go to|open|visit|navigate to|head to|start (?:at|on))\s+/i);
+    const lead = nav ? text.slice(nav[0].length) : text;
+    const urlMatch = lead.match(/^https?:\/\/[^\s"'<>]+/i);
     if (urlMatch) {
       try {
         const url = new URL(urlMatch[0]);
@@ -1260,11 +1296,14 @@
     if (waiting) renderQuestion();
     if (confirming) renderConfirm();
     if (resuming) {
+      const stepCapped = (task.steps || []).length >= A.MAX_STEPS;
       const reason = agentStatus && !/^paused/i.test(agentStatus) ? agentStatus : '';
-      els.resumeText.textContent = reason ? reason + ' · ' + task.goal : 'Paused: ' + task.goal;
-      const capped = (task.resumeCount || 0) >= 10;
+      els.resumeText.textContent = stepCapped
+        ? 'Step limit reached · ' + task.goal
+        : reason ? reason + ' · ' + task.goal : 'Paused: ' + task.goal;
+      const capped = stepCapped || (task.resumeCount || 0) >= 10;
       els.resumeYes.disabled = capped;
-      els.resumeYes.textContent = capped ? 'Limit reached' : 'Resume';
+      els.resumeYes.textContent = stepCapped ? 'Step limit reached' : capped ? 'Limit reached' : 'Resume';
     }
   }
 

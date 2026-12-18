@@ -216,6 +216,19 @@ function localSet(key, value) {
   });
 }
 
+function localAll() {
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.local.get(null, (got) => {
+        void chrome.runtime.lastError;
+        resolve(got || {});
+      });
+    } catch (_) {
+      resolve({});
+    }
+  });
+}
+
 // HISTORY_BYTES is a byte budget, but String.length counts UTF-16 code units:
 // a title or message in a non-Latin script can look half its real size. Measure
 // the UTF-8 encoding instead (TextEncoder exists in the worker).
@@ -358,6 +371,36 @@ function sessionSet(key, value) {
   });
 }
 
+// A browser session id. storage.session is cleared when the browser exits, so
+// a run record stamped with an older id cannot be adopted after a restart even
+// if Chrome hands its tab id to a new tab.
+const SESSION_STAMP_KEY = 'sidesavant:session';
+let sessionIdPromise = null;
+
+function newSessionId() {
+  try {
+    if (typeof crypto !== 'undefined' && crypto && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch (_) {
+    /* fall through */
+  }
+  return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+}
+
+function currentSessionId() {
+  if (!sessionIdPromise) {
+    sessionIdPromise = (async () => {
+      const existing = await sessionGet(SESSION_STAMP_KEY);
+      if (typeof existing === 'string' && existing) return existing;
+      const id = newSessionId();
+      await sessionSet(SESSION_STAMP_KEY, id);
+      return id;
+    })();
+  }
+  return sessionIdPromise;
+}
+
 function localRemove(keys) {
   return new Promise((resolve) => {
     try {
@@ -417,8 +460,25 @@ function isHarvestTab(tabId) {
   });
 }
 
+// A tab id only means something within one browser session, while a run
+// record outlives the session in storage.local. Trust a record when it carries
+// this session's stamp; an unstamped record (written before stamps existed)
+// only while its tab is still the harvest tab this session created for it.
+async function runIsCurrent(tabId, run) {
+  if (!run || typeof run !== 'object') return true;
+  const sessionId = await currentSessionId();
+  if (run.sessionId) return run.sessionId === sessionId;
+  const map = await readHarvestTabs();
+  const entry = map[String(tabId)];
+  return Boolean(entry && entry.runId === run.runId);
+}
+
 async function closeHarvestTab(tabId) {
   if (!(await isHarvestTab(tabId))) return false;
+  // Never close a tab because of a run record from an earlier session: the
+  // tab id may now belong to something else entirely.
+  const run = await localGet(CATALOG_KEY + tabId);
+  if (!(await runIsCurrent(tabId, run))) return false;
   try {
     await chrome.tabs.remove(tabId);
     return true;
@@ -427,6 +487,15 @@ async function closeHarvestTab(tabId) {
     await takeHarvestTab(tabId);
     return false;
   }
+}
+
+// A new harvest tab can reuse a tab id whose old run record still sits in
+// local storage. Clear it (and its flags) so the new content script cannot
+// resume or adopt the old run.
+async function discardForeignRun(tabId, sessionId) {
+  const run = await localGet(CATALOG_KEY + tabId);
+  if (!run || run.sessionId === sessionId) return;
+  await localRemove([CATALOG_KEY + tabId, CATALOG_STOP_KEY + tabId, CATALOG_PAUSE_KEY + tabId]);
 }
 
 // Stop/pause carry the run id (and optionally the harvest tab id). When the
@@ -444,23 +513,18 @@ async function findHarvestTab(payload) {
     if (!runId || (entry && entry.runId === runId)) return tabId;
   }
   // The session map does not survive a browser restart. A panel that still
-  // knows the harvest tab id can control its run from that id alone.
-  if (hasRequested && !Object.keys(map).length) return requested;
+  // knows the harvest tab id can control its run from that id alone, but only
+  // while the record there belongs to this session.
+  if (hasRequested && !Object.keys(map).length) {
+    const run = await localGet(CATALOG_KEY + requested);
+    if (run && (await runIsCurrent(requested, run))) return requested;
+  }
   if (!runId) return null;
-  try {
-    const all = await new Promise((resolve) => {
-      chrome.storage.local.get(null, (got) => {
-        void chrome.runtime.lastError;
-        resolve(got || {});
-      });
-    });
-    for (const [key, value] of Object.entries(all)) {
-      if (!key.startsWith(CATALOG_KEY) || !value || value.runId !== runId) continue;
-      const tabId = Number(key.slice(CATALOG_KEY.length));
-      if (Number.isInteger(tabId)) return tabId;
-    }
-  } catch (_) {
-    /* no record */
+  const all = await localAll();
+  for (const [key, value] of Object.entries(all)) {
+    if (!key.startsWith(CATALOG_KEY) || !value || value.runId !== runId) continue;
+    const tabId = Number(key.slice(CATALOG_KEY.length));
+    if (Number.isInteger(tabId) && (await runIsCurrent(tabId, value))) return tabId;
   }
   return null;
 }
@@ -498,6 +562,8 @@ async function startHarvest(payload, panelTabId) {
   // tab if that ever changes.
   if (panelTabId != null && tab.id === panelTabId) return { ok: false, error: 'same-tab' };
   const runId = String(request.runId || ('h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)));
+  const sessionId = await currentSessionId();
+  await discardForeignRun(tab.id, sessionId);
   await rememberHarvestTab(tab.id, runId);
   if (!(await waitForContentScript(tab.id))) {
     await closeHarvestTab(tab.id);
@@ -507,10 +573,14 @@ async function startHarvest(payload, panelTabId) {
   // tab, so the id travels with the run. Fall back to the sender's tab for a
   // panel that does not send it yet.
   const ownerTab = request.ownerTab != null ? request.ownerTab : panelTabId;
+  // The loading tab may have resumed an old record before the stamp check in
+  // content.js could see this session's id. Clear a foreign one once more
+  // right before handing the new run over.
+  await discardForeignRun(tab.id, sessionId);
   try {
     const result = await chrome.tabs.sendMessage(tab.id, {
       type: 'sidesavant:catalog-run',
-      payload: { runId, mode: request.mode, maxPages: request.maxPages, ownerTab },
+      payload: { runId, mode: request.mode, maxPages: request.maxPages, ownerTab, sessionId },
     });
     if (!result || result.ok === false) {
       await closeHarvestTab(tab.id);
@@ -559,7 +629,7 @@ async function stopHarvest(payload) {
 // The harvest tab owns the run record and can write a page between our read
 // and our write. Re-read, and only force the stopped state when updatedAt
 // still matches what we based the decision on; retry on a newer record.
-async function forceStopRun(tabId, runId) {
+async function forceStopRun(tabId, runId, reason = 'stopped') {
   const key = CATALOG_KEY + tabId;
   for (let attempt = 0; attempt < 6; attempt += 1) {
     const run = await localGet(key);
@@ -573,7 +643,7 @@ async function forceStopRun(tabId, runId) {
     if (runId && current.runId !== runId) return;
     if ((Number(current.updatedAt) || 0) !== seenAt) continue;
     current.status = 'stopped';
-    current.reason = 'stopped';
+    current.reason = reason;
     current.nextUrl = '';
     current.updatedAt = Date.now();
     await localSet(key, current);
@@ -706,11 +776,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'sidesavant:whoami') {
-    sendResponse({
-      tabId: sender.tab ? sender.tab.id : null,
-      url: sender.tab ? sender.tab.url || '' : '',
-    });
-    return;
+    const tab = sender.tab || null;
+    currentSessionId()
+      .then((sessionId) => sendResponse({
+        tabId: tab ? tab.id : null,
+        url: tab ? tab.url || '' : '',
+        sessionId,
+      }))
+      .catch(() => sendResponse({
+        tabId: tab ? tab.id : null,
+        url: tab ? tab.url || '' : '',
+        sessionId: null,
+      }));
+    return true;
   }
 
   if (message.type === 'sidesavant:tabs-list') {
@@ -829,6 +907,30 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   void cleanupClosedTab(tabId);
 });
 
+// A catalog run is owned by the panel tab that started it, but the record is
+// keyed by the harvest tab. When the owner closes, nothing will ever consume
+// the run again: end it honestly so the storage listener closes the harvest
+// tab, and close a paused one directly (its record already looks finished).
+async function releaseOwnedRuns(ownerTabId) {
+  const all = await localAll();
+  for (const [key, run] of Object.entries(all)) {
+    if (!key.startsWith(CATALOG_KEY) || !run || typeof run !== 'object') continue;
+    if (run.ownerTab == null || run.ownerTab === '' || Number(run.ownerTab) !== ownerTabId) continue;
+    const harvestTabId = Number(key.slice(CATALOG_KEY.length));
+    if (!Number.isInteger(harvestTabId) || harvestTabId === ownerTabId) continue;
+    // A record from an older session may share the reused owner id; leave it
+    // to the boot sweep instead of overwriting whatever now lives at its key.
+    if (!(await runIsCurrent(harvestTabId, run))) continue;
+    const paused = Boolean(all[CATALOG_PAUSE_KEY + harvestTabId]);
+    if (!run.status || run.status === 'running') {
+      // The harvest tab can write a page while we decide; only stop the run
+      // that was read, never a newer one that took over the same tab id.
+      await forceStopRun(harvestTabId, run.runId, 'owner-closed');
+    }
+    if (paused) await closeHarvestTab(harvestTabId);
+  }
+}
+
 async function cleanupClosedTab(tabId) {
   const harvest = await takeHarvestTab(tabId);
   try {
@@ -872,6 +974,7 @@ async function cleanupClosedTab(tabId) {
   } catch (_) {
     /* storage went away */
   }
+  await releaseOwnedRuns(tabId);
   void purgeStackDocuments(tabId);
 }
 

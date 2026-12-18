@@ -1841,7 +1841,11 @@
   }
 
   async function addFiles(fileList) {
-    const files = Array.from(fileList || []).slice(0, 6);
+    const all = Array.from(fileList || []);
+    const files = all.slice(0, 6);
+    if (all.length > files.length) {
+      toast('Only the first 6 files were added; the rest were skipped.');
+    }
     for (const file of files) {
       if (!file || !file.name) continue;
       const isImage = /^image\//.test(file.type || '');
@@ -1898,7 +1902,11 @@
           if (added && added.added) {
             toast('Added ' + file.name + ' (' + (result.pages || 1) + ' pages'
               + (result.truncated ? ', trimmed' : '') + ') to the stack.');
-          } else if (added && added.reason === 'duplicate') toast(file.name + ' is already in the stack.');
+          } else if (added && added.reason === 'duplicate') {
+            toast(file.name + ' is already in the stack.');
+          } else if (added && added.reason === 'storage') {
+            toast('Could not save ' + file.name + ' to the Stack.');
+          }
         } catch (error) {
           toast('Could not read ' + file.name + ': ' + ((error && error.message) || 'unknown error'));
         }
@@ -2845,10 +2853,18 @@
 
   function removeStackSource(sourceId) {
     return enqueueStack(async () => {
-      const source = state.stack.sources.find((item) => item.id === sourceId);
-      if (!source) return false;
+      const index = state.stack.sources.findIndex((item) => item.id === sourceId);
+      if (index < 0) return false;
+      const source = state.stack.sources[index];
       state.stack.sources = state.stack.sources.filter((item) => item.id !== sourceId);
-      await persistStack();
+      const saved = await persistStack();
+      if (!saved) {
+        // The manifest still names the source, so deleting its text would
+        // leave a tray row that can never be read again. Put it back instead.
+        state.stack.sources.splice(index, 0, source);
+        renderStack();
+        return false;
+      }
       if (state.stack.id) await deleteStackDocument(state.stack.id, sourceId);
       renderStack();
       return true;
@@ -2979,6 +2995,60 @@
     return { url: url.href };
   }
 
+  // A link body is read through a reader so a missing or lying
+  // Content-Length cannot pull an unbounded page into the panel.
+  const LINK_MAX_BYTES = 25 * 1024 * 1024;
+
+  async function readLinkBody(response) {
+    const declared = Number(response.headers.get('content-length')) || 0;
+    if (declared > LINK_MAX_BYTES) return { tooLarge: true };
+    if (!response.body || typeof response.body.getReader !== 'function') {
+      const buffer = await response.arrayBuffer();
+      if (buffer.byteLength > LINK_MAX_BYTES) return { tooLarge: true };
+      return { bytes: new Uint8Array(buffer) };
+    }
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || !value.byteLength) continue;
+        total += value.byteLength;
+        if (total > LINK_MAX_BYTES) {
+          try { await reader.cancel(); } catch (_) { /* stream already gone */ }
+          return { tooLarge: true };
+        }
+        chunks.push(value);
+      }
+    } finally {
+      try { reader.releaseLock(); } catch (_) { /* noop */ }
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { bytes };
+  }
+
+  function looksLikePdf(bytes) {
+    return Boolean(bytes) && bytes.length >= 5
+      && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44
+      && bytes[3] === 0x46 && bytes[4] === 0x2d;
+  }
+
+  // Text-ish types are read as text; images, archives, fonts and other binary
+  // types would only become mojibake in the Stack.
+  function isTextualContentType(type) {
+    const value = String(type || '').toLowerCase();
+    if (!value) return true;
+    if (value.startsWith('text/')) return true;
+    return /(?:json|xml|javascript|ecmascript|html|markdown|yaml|csv|tsv|x-ndjson|x-www-form-urlencoded)/.test(value);
+  }
+
   async function fetchLinkSource(rawUrl) {
     const normalized = normalizeLinkUrl(rawUrl);
     if (normalized.error) return { ok: false, error: normalized.error };
@@ -3001,18 +3071,27 @@
       }
       // The Stack caps one source at 1M characters anyway; do not pull a
       // hundred-megabyte page into the panel just to throw it away.
-      const declared = Number(response.headers.get('content-length')) || 0;
-      if (declared > 25 * 1024 * 1024) {
-        return { ok: false, error: 'That page is too large to read.' };
-      }
       const type = String(response.headers.get('content-type') || '').toLowerCase();
       const maxChars = contextConstant('PER_SOURCE_MAX_CHARS', 1000000);
+      const body = await readLinkBody(response);
+      if (body.tooLarge) return { ok: false, error: 'That page is too large to read.' };
+      const bytes = body.bytes;
+      const isPdf = looksLikePdf(bytes) || type.includes('application/pdf');
+      if (!isPdf && !isTextualContentType(type)) {
+        return { ok: false, error: 'That link is not a readable text page.' };
+      }
       let title = url;
       let text = '';
       let truncated = false;
-      if (type.includes('application/pdf')) {
+      if (isPdf) {
         if (!window.SideSavantPDF) return { ok: false, error: 'PDF links are not supported in this panel.' };
-        const result = await window.SideSavantPDF.extract(await response.arrayBuffer(), { maxChars });
+        let result = null;
+        try {
+          result = await window.SideSavantPDF.extract(bytes.buffer, { maxChars });
+        } catch (error) {
+          const detail = error && error.message ? ' (' + error.message + ')' : '';
+          return { ok: false, error: 'Could not read that PDF' + detail + '. It may be damaged or encrypted.' };
+        }
         text = String((result && result.text) || '');
         truncated = Boolean(result && result.truncated);
         try {
@@ -3021,7 +3100,7 @@
           title = url;
         }
       } else {
-        const raw = await response.text();
+        const raw = new TextDecoder('utf-8').decode(bytes);
         if (type.includes('html') || /^\s*(?:<!doctype html|<html)/i.test(raw)) {
           const parsed = htmlToText(raw, url);
           text = parsed.text;
@@ -4190,6 +4269,7 @@
     };
     renderHarvest();
     void reconcileHarvestOnce(run);
+    syncHarvestWatch();
     if (wasRunning && status !== 'running') {
       toast('Harvest finished: ' + state.harvest.pagesDone + ' pages'
         + (state.harvest.reason ? ' (' + state.harvest.reason + ')' : '') + '.');
@@ -4202,8 +4282,11 @@
   const HARVEST_STALL_MARGIN_MS = 60 * 1000;
   let harvestStallRunId = '';
 
-  function harvestStalled(run) {
+  function harvestStalled(run, paused) {
     if (!run || (run.status || 'running') !== 'running') return false;
+    // A paused run stops writing the record on purpose; that silence is not a
+    // stall, and force-stopping it would close a tab the user meant to keep.
+    if (paused) return false;
     const updatedAt = Number(run.updatedAt) || Number(run.startedAt) || 0;
     if (!updatedAt) return false;
     const crawl = window.SideSavantCrawl;
@@ -4211,8 +4294,8 @@
     return Date.now() - updatedAt > cap + HARVEST_STALL_MARGIN_MS;
   }
 
-  function stopStalledHarvest(run) {
-    if (!harvestStalled(run)) return false;
+  function stopStalledHarvest(run, paused) {
+    if (!harvestStalled(run, paused)) return false;
     const previous = state.harvest || {};
     state.harvest = {
       ...previous,
@@ -4231,7 +4314,30 @@
         payload: { tabId: state.harvestTabId, runId: run.runId },
       }, 20000);
     }
+    syncHarvestWatch();
     return true;
+  }
+
+  // A hung harvest tab may write nothing at all, so no storage event would
+  // ever re-check it. While a run is live, re-read its record on a timer as
+  // well; the guard keeps one timer and clears it once the run ends.
+  const HARVEST_WATCH_MS = 30 * 1000;
+  let harvestWatchTimer = null;
+
+  function syncHarvestWatch() {
+    if (!harvestRunning() || state.harvestTabId == null) {
+      if (harvestWatchTimer) clearInterval(harvestWatchTimer);
+      harvestWatchTimer = null;
+      return;
+    }
+    if (harvestWatchTimer) return;
+    harvestWatchTimer = setInterval(() => {
+      if (!harvestRunning() || state.harvestTabId == null) {
+        syncHarvestWatch();
+        return;
+      }
+      void refreshHarvestRun();
+    }, HARVEST_WATCH_MS);
   }
 
   async function refreshHarvestRun() {
@@ -4240,7 +4346,7 @@
     if (!run) return null;
     const paused = await storageGet('local', CATALOG_PAUSE_KEY + state.harvestTabId);
     applyHarvestRun(run, Boolean(paused));
-    stopStalledHarvest(run);
+    stopStalledHarvest(run, Boolean(paused));
     return run;
   }
 
@@ -4310,6 +4416,9 @@
       : Boolean(state.harvest && state.harvest.paused);
     if (runChange && runChange.newValue) {
       applyHarvestRun(runChange.newValue, paused);
+      // The same check the sheet refresh runs: a hung record must not keep
+      // the sheet on "Harvesting" just because no one reopened it.
+      stopStalledHarvest(runChange.newValue, paused);
       return;
     }
     if (state.harvest) {

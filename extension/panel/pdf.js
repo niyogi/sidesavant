@@ -8,8 +8,9 @@
 //     await window.SideSavantPDF.extract(arrayBuffer, { maxChars, maxPages });
 //
 // Text is rebuilt line by line from each page's text items using their
-// y coordinates, because getTextContent() returns positioned glyph runs, not
-// lines. Pages are separated with "--- page N ---" markers.
+// y coordinates, because text content arrives as positioned glyph runs, not
+// lines. Pages are streamed and read only until the character budget or the
+// time box is spent. Pages are separated with "--- page N ---" markers.
 //
 // No eval: getDocument() is called with isEvalSupported: false, so pdf.js
 // never compiles PostScript functions with Function() (see the vendor README
@@ -29,6 +30,12 @@
   // no useful text layer. A scanned PDF (images only) usually yields none at
   // all; the threshold tolerates a stray page number.
   const SCANNED_CHARS_PER_PAGE = 16;
+  // One PDF gets at most this long. On expiry the loading task is destroyed,
+  // which tears down the worker instead of leaving a hostile file running.
+  const DEFAULT_TIME_BUDGET_MS = 60000;
+  // The largest line-matching tolerance (see findLine), used to bound the
+  // y-map search.
+  const MAX_Y_TOLERANCE = 6;
 
   // pdf.js is an ES module and this file is a classic script, so it is loaded
   // once with a dynamic import and cached. The extension CSP allows imports
@@ -145,14 +152,41 @@
     return normalizeLine(out);
   }
 
-  function itemsToLines(items) {
+  // Lines are bucketed by Math.floor(y). A line can only match an item when
+  // its y is within MAX_Y_TOLERANCE, so a fixed window of buckets replaces the
+  // old scan over every line.
+  function findLine(byY, y, size) {
+    if (!Number.isFinite(y)) return null;
+    const base = Math.floor(y);
+    let best = null;
+    // Count offsets instead of incrementing the key: at huge y values adding 1
+    // no longer changes the number and the loop would never end.
+    for (let offset = -MAX_Y_TOLERANCE; offset <= MAX_Y_TOLERANCE; offset += 1) {
+      const bucket = byY.get(base + offset);
+      if (!bucket) continue;
+      // Newest first: the first match in a bucket has the highest order.
+      for (let i = bucket.length - 1; i >= 0; i -= 1) {
+        const candidate = bucket[i];
+        const tolerance = Math.max(1.5, Math.min(6, Math.max(size, candidate.size) * 0.35));
+        if (Math.abs(candidate.y - y) <= tolerance) {
+          if (!best || candidate.order > best.order) best = candidate;
+          break;
+        }
+      }
+    }
+    return best;
+  }
+
+  function createLineAccumulator() {
     const lines = [];
+    const byY = new Map();
+    let order = 0;
     let forceNew = false;
 
-    for (const item of items || []) {
-      if (!item || typeof item.str !== 'string') continue;
+    function add(item) {
+      if (!item || typeof item.str !== 'string') return;
       const tr = item.transform;
-      if (!tr || typeof tr.length !== 'number' || tr.length < 6) continue;
+      if (!tr || typeof tr.length !== 'number' || tr.length < 6) return;
 
       const x = Number(tr[4]) || 0;
       const y = Number(tr[5]) || 0;
@@ -162,20 +196,15 @@
         Math.abs(Number(tr[3]) || 0) ||
         10;
 
-      let line = null;
-      if (!forceNew) {
-        for (let i = lines.length - 1; i >= 0; i -= 1) {
-          const candidate = lines[i];
-          const tolerance = Math.max(1.5, Math.min(6, Math.max(size, candidate.size) * 0.35));
-          if (Math.abs(candidate.y - y) <= tolerance) {
-            line = candidate;
-            break;
-          }
-        }
-      }
+      let line = forceNew ? null : findLine(byY, y, size);
       if (!line) {
-        line = { y, size, items: [] };
+        line = { y, size, order, items: [] };
+        order += 1;
         lines.push(line);
+        const key = Math.floor(y);
+        const bucket = byY.get(key);
+        if (bucket) bucket.push(line);
+        else byY.set(key, [line]);
       }
       line.size = Math.max(line.size, size);
       line.items.push({
@@ -188,15 +217,104 @@
       forceNew = !!item.hasEOL;
     }
 
-    // PDF y grows upward; readers go top to bottom. Array#sort is stable, so
-    // lines forced apart by hasEOL keep their text-layer order.
-    lines.sort((a, b) => b.y - a.y);
-    return lines.map((line) => lineText(line.items)).filter(Boolean);
+    function finish() {
+      // PDF y grows upward; readers go top to bottom. Array#sort is stable, so
+      // lines forced apart by hasEOL keep their text-layer order.
+      lines.sort((a, b) => b.y - a.y);
+      return lines.map((line) => lineText(line.items)).filter(Boolean);
+    }
+
+    return { add, finish };
   }
 
   // ---------------------------------------------------------------------
   // Extraction
   // ---------------------------------------------------------------------
+
+  function timeoutError() {
+    const err = new Error('Reading the PDF took too long.');
+    err.name = 'TimeoutError';
+    return err;
+  }
+
+  // Races work against a deadline. On expiry the loading task is destroyed,
+  // which aborts the worker, so callers see a rejection instead of hanging.
+  function createTimeBox(task, ms) {
+    let timer = null;
+    let expire = null;
+    let timedOut = false;
+    const expired = new Promise((_, reject) => {
+      expire = reject;
+    });
+    // The rejection is only consumed while a read is racing it.
+    expired.catch(() => {});
+    timer = setTimeout(() => {
+      timer = null;
+      timedOut = true;
+      expire(timeoutError());
+      try {
+        Promise.resolve(task.destroy()).catch(() => {});
+      } catch (_) {
+        // The task may already be destroyed.
+      }
+    }, ms);
+    return {
+      expired,
+      get timedOut() {
+        return timedOut;
+      },
+      clear() {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      },
+    };
+  }
+
+  function beforeDeadline(promise, box) {
+    return box ? Promise.race([promise, box.expired]) : promise;
+  }
+
+  // Reads one page's text stream, stopping once the raw text seen is at least
+  // the budget (a page's whole text is never materialized first).
+  async function readPageText(page, budget, box) {
+    const accumulator = createLineAccumulator();
+    const reader = page.streamTextContent().getReader();
+    let weight = 0;
+    let stopped = false;
+    try {
+      while (true) {
+        const { done, value } = await beforeDeadline(reader.read(), box);
+        if (done) break;
+        const items = value && value.items;
+        if (items) {
+          for (const item of items) {
+            accumulator.add(item);
+            // Raw characters plus one per item bound the rendered text, so
+            // this stops before a hostile page can materialize everything.
+            if (item && typeof item.str === 'string') weight += item.str.length + 1;
+            if (weight >= budget) {
+              stopped = true;
+              break;
+            }
+          }
+        }
+        if (stopped) break;
+      }
+    } finally {
+      // Do not cancel the stream: pdf.js 5.4 can deliver a late close after a
+      // cancel and throw on the already-closed controller. Stopping the reads
+      // plus destroying the loading task is enough to bound the work.
+      try {
+        reader.releaseLock();
+      } catch (_) {
+        // A read is still pending; the page is discarded anyway.
+      }
+    }
+    const text = accumulator.finish().join('\n');
+    return { text, stopped };
+  }
 
   function friendlyError(err) {
     if (!err) return new Error('Could not read the PDF.');
@@ -225,6 +343,7 @@
     const pdfjs = await loadPdfjs();
 
     let task = null;
+    let box = null;
     try {
       task = pdfjs.getDocument({
         data,
@@ -238,7 +357,8 @@
         cMapPacked: true,
         standardFontDataUrl: vendorUrl('standard_fonts/'),
       });
-      const doc = await task.promise;
+      box = createTimeBox(task, DEFAULT_TIME_BUDGET_MS);
+      const doc = await beforeDeadline(task.promise, box);
       const pageLimit = Math.min(doc.numPages, maxPages);
       const parts = [];
       let chars = 0;
@@ -247,11 +367,21 @@
       let truncated = doc.numPages > pageLimit;
 
       for (let n = 1; n <= pageLimit; n += 1) {
-        const page = await doc.getPage(n);
+        const marker = `--- page ${n} ---`;
+        const separator = parts.length ? '\n\n' : '';
+        const room = maxChars - chars - separator.length;
+        if (room <= marker.length + 1) {
+          truncated = true;
+          break;
+        }
+
+        const page = await beforeDeadline(doc.getPage(n), box);
         let body = '';
+        let stopped = false;
         try {
-          const content = await page.getTextContent();
-          body = itemsToLines(content.items).join('\n');
+          const result = await readPageText(page, room - marker.length - 1, box);
+          body = result.text;
+          stopped = result.stopped;
         } finally {
           try {
             page.cleanup();
@@ -262,15 +392,7 @@
 
         scannedChars += body.replace(/\s/g, '').length;
 
-        const marker = `--- page ${n} ---`;
         const block = body ? marker + '\n' + body : marker;
-        const separator = parts.length ? '\n\n' : '';
-        const room = maxChars - chars - separator.length;
-
-        if (room <= marker.length + 1) {
-          truncated = true;
-          break;
-        }
         if (block.length <= room) {
           parts.push(block);
           chars += separator.length + block.length;
@@ -279,6 +401,10 @@
           const partial = safeSlice(body, room - marker.length - 1);
           parts.push(marker + (partial ? '\n' + partial.replace(/\s+$/, '') : ''));
           pages += 1;
+          truncated = true;
+          break;
+        }
+        if (stopped) {
           truncated = true;
           break;
         }
@@ -299,9 +425,15 @@
     } catch (err) {
       throw friendlyError(err);
     } finally {
+      const timedOut = box ? box.timedOut : false;
+      if (box) box.clear();
       if (task) {
         try {
-          await task.destroy();
+          // On timeout the task is already being destroyed; do not wait for
+          // the worker to answer, or a stuck worker would hold the panel.
+          const destroyed = task.destroy();
+          if (timedOut) Promise.resolve(destroyed).catch(() => {});
+          else await destroyed;
         } catch (_) {
           // The document may already be gone.
         }
