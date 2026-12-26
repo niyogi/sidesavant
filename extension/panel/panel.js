@@ -100,6 +100,10 @@
     historyList: $('history-list'),
     historyEmpty: $('history-empty'),
     historyClear: $('history-clear'),
+    historyClearConfirm: $('history-clear-confirm'),
+    historyClearCopy: $('history-clear-copy'),
+    historyClearCancel: $('history-clear-cancel'),
+    historyClearGo: $('history-clear-go'),
     newChat: $('new-chat'),
     newChatTop: $('new-chat-top'),
     // Saved prompts
@@ -110,6 +114,10 @@
     promptsList: $('prompts-list'),
     promptsEmpty: $('prompts-empty'),
     promptsClear: $('prompts-clear'),
+    promptsClearConfirm: $('prompts-clear-confirm'),
+    promptsClearCopy: $('prompts-clear-copy'),
+    promptsClearCancel: $('prompts-clear-cancel'),
+    promptsClearGo: $('prompts-clear-go'),
     apiKey: $('api-key'),
     revealKey: $('reveal-key'),
     saveKey: $('save-key'),
@@ -240,6 +248,8 @@
     reloadOpen: false,
     reloadTargets: [],
     clearOpen: false,
+    historyClearOpen: false,
+    promptsClearOpen: false,
     harvest: null,
     harvestTabId: null,
     harvestMode: 'items',
@@ -2115,8 +2125,36 @@
     }
   }
 
+  function clearCopyText(count, noun) {
+    return 'This permanently removes ' + count + ' ' + noun
+      + (count === 1 ? '' : 's') + ' from this browser.';
+  }
+
+  function openHistoryClearConfirm() {
+    if (!(state.history || []).length || !els.historyClearConfirm) return;
+    closePromptsClearConfirm(false);
+    state.historyClearOpen = true;
+    if (els.historyClearCopy) {
+      els.historyClearCopy.textContent = clearCopyText(state.history.length, 'archived conversation');
+    }
+    els.historyClearConfirm.hidden = false;
+    els.historyClear.setAttribute('aria-expanded', 'true');
+    try { (els.historyClearCancel || els.historyClearGo).focus(); } catch (_) { /* noop */ }
+  }
+
+  function closeHistoryClearConfirm(restoreFocus) {
+    if (!state.historyClearOpen) return;
+    state.historyClearOpen = false;
+    if (els.historyClearConfirm) els.historyClearConfirm.hidden = true;
+    if (els.historyClear) els.historyClear.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) {
+      try { els.historyClear.focus(); } catch (_) { /* noop */ }
+    }
+  }
+
   async function clearHistory() {
     if (!(state.history || []).length) return;
+    closeHistoryClearConfirm(false);
     const response = await historyRequest({ type: 'sidesavant:history-clear' });
     if (response && Array.isArray(response.list)) state.history = response.list;
     else state.history = [];
@@ -2128,6 +2166,10 @@
   function renderHistory() {
     els.historyList.textContent = '';
     const list = state.history || [];
+    if (!list.length) closeHistoryClearConfirm(false);
+    else if (state.historyClearOpen && els.historyClearCopy) {
+      els.historyClearCopy.textContent = clearCopyText(list.length, 'archived conversation');
+    }
     els.historyEmpty.hidden = list.length > 0;
     if (els.historyClear) els.historyClear.disabled = list.length === 0;
     for (const record of list) {
@@ -2210,6 +2252,7 @@
     els.historyBtn.setAttribute('aria-expanded', 'true');
     state.historyOpen = true;
     setTimeout(() => {
+      if (state.historyClearOpen) return;
       const first = els.historyList.querySelector('.history-item');
       (first || els.historyClose).focus();
     }, 260);
@@ -2217,6 +2260,7 @@
 
   function closeHistory() {
     if (!state.historyOpen) return;
+    closeHistoryClearConfirm(false);
     state.historyOpen = false;
     clearTimeout(historyBackdropTimer);
     els.historySheet.classList.remove('open');
@@ -2309,8 +2353,31 @@
     toast('Prompt removed.');
   }
 
+  function openPromptsClearConfirm() {
+    if (!(state.prompts || []).length || !els.promptsClearConfirm) return;
+    closeHistoryClearConfirm(false);
+    state.promptsClearOpen = true;
+    if (els.promptsClearCopy) {
+      els.promptsClearCopy.textContent = clearCopyText(state.prompts.length, 'saved prompt');
+    }
+    els.promptsClearConfirm.hidden = false;
+    els.promptsClear.setAttribute('aria-expanded', 'true');
+    try { (els.promptsClearCancel || els.promptsClearGo).focus(); } catch (_) { /* noop */ }
+  }
+
+  function closePromptsClearConfirm(restoreFocus) {
+    if (!state.promptsClearOpen) return;
+    state.promptsClearOpen = false;
+    if (els.promptsClearConfirm) els.promptsClearConfirm.hidden = true;
+    if (els.promptsClear) els.promptsClear.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) {
+      try { els.promptsClear.focus(); } catch (_) { /* noop */ }
+    }
+  }
+
   async function clearPrompts() {
     if (!(state.prompts || []).length) return;
+    closePromptsClearConfirm(false);
     if (!(await storageSet('local', PROMPTS_KEY, []))) {
       toast('Could not clear the prompts.');
       return;
@@ -2334,6 +2401,10 @@
   function renderPrompts() {
     els.promptsList.textContent = '';
     const list = state.prompts || [];
+    if (!list.length) closePromptsClearConfirm(false);
+    else if (state.promptsClearOpen && els.promptsClearCopy) {
+      els.promptsClearCopy.textContent = clearCopyText(list.length, 'saved prompt');
+    }
     els.promptsEmpty.hidden = list.length > 0;
     if (els.promptsClear) els.promptsClear.disabled = list.length === 0;
     for (const prompt of list) {
@@ -2385,7 +2456,7 @@
     if (!state.promptsOpen) return;
     renderPrompts();
     setTimeout(() => {
-      if (!state.promptsOpen) return;
+      if (!state.promptsOpen || state.promptsClearOpen) return;
       const first = els.promptsList.querySelector('.prompt-item');
       (first || els.promptsClose).focus();
     }, 260);
@@ -2393,6 +2464,7 @@
 
   function closePrompts(restoreFocusToButton = true) {
     if (!state.promptsOpen) return;
+    closePromptsClearConfirm(false);
     state.promptsOpen = false;
     clearTimeout(promptsBackdropTimer);
     els.promptsSheet.classList.remove('open');
@@ -6173,9 +6245,25 @@
   els.promptsBtn.addEventListener('click', openPrompts);
   els.promptsClose.addEventListener('click', () => closePrompts());
   els.promptsBackdrop.addEventListener('click', () => closePrompts());
-  if (els.promptsClear) els.promptsClear.addEventListener('click', () => { void clearPrompts(); });
+  if (els.promptsClear) els.promptsClear.addEventListener('click', () => {
+    if (state.promptsClearOpen) closePromptsClearConfirm(true);
+    else openPromptsClearConfirm();
+  });
+  if (els.promptsClearCancel) els.promptsClearCancel.addEventListener('click', () => closePromptsClearConfirm(true));
+  if (els.promptsClearGo) els.promptsClearGo.addEventListener('click', () => {
+    closePromptsClearConfirm(false);
+    void clearPrompts();
+  });
   els.newChat.addEventListener('click', () => { void newChat(); });
-  if (els.historyClear) els.historyClear.addEventListener('click', () => { void clearHistory(); });
+  if (els.historyClear) els.historyClear.addEventListener('click', () => {
+    if (state.historyClearOpen) closeHistoryClearConfirm(true);
+    else openHistoryClearConfirm();
+  });
+  if (els.historyClearCancel) els.historyClearCancel.addEventListener('click', () => closeHistoryClearConfirm(true));
+  if (els.historyClearGo) els.historyClearGo.addEventListener('click', () => {
+    closeHistoryClearConfirm(false);
+    void clearHistory();
+  });
   if (els.newChatTop) els.newChatTop.addEventListener('click', () => { void newChat(); });
 
   els.revealKey.addEventListener('click', () => {
@@ -6410,6 +6498,12 @@
     } else if (state.clearOpen) {
       event.preventDefault();
       closeClearConfirm(true);
+    } else if (state.historyClearOpen) {
+      event.preventDefault();
+      closeHistoryClearConfirm(true);
+    } else if (state.promptsClearOpen) {
+      event.preventDefault();
+      closePromptsClearConfirm(true);
     } else if (state.settingsOpen) {
       event.preventDefault();
       closeSettings();

@@ -1135,17 +1135,19 @@
     try {
       const collected = collectAdCandidates(autoSeen);
       if (!collected.candidates.length) return;
-      // Judge each element once. Mark before the await so a rescan while Snap
-      // is thinking cannot ask about the same nodes again.
-      for (const candidate of collected.candidates) {
-        const el = candidates.get(candidate.id);
-        if (el) autoSeen.add(el);
-      }
+      // Snapshot the nodes now: a manual scan while Snap is thinking replaces
+      // the positional c0… ids in the shared candidates map.
+      const judged = collected.candidates
+        .map((candidate) => candidates.get(candidate.id))
+        .filter(Boolean);
       const ids = await SideSavantAds.classify({
         meta: collected.meta,
         candidates: collected.candidates,
         snap: snapViaWorker,
       });
+      // Only mark elements judged after Snap succeeded, so a transient
+      // failure leaves them eligible for the next late-ad rescan.
+      for (const el of judged) autoSeen.add(el);
       if (ids.length) hideByIds(collected.scanId, ids);
     } catch (_) {
       /* automation never interrupts the page */
@@ -1158,19 +1160,46 @@
   // the already-judged set, and stop after a few passes.
   function watchForLateAds() {
     if (!document.body || typeof MutationObserver === 'undefined') return;
-    const observer = new MutationObserver(() => {
+    let active = true;
+    let observer = null;
+    const stop = () => {
+      if (!active) return;
+      active = false;
+      clearTimeout(autoRescanTimer);
+      autoRescanTimer = null;
+      if (observer) {
+        try { observer.disconnect(); } catch (_) { /* noop */ }
+      }
+    };
+    const runRescan = () => {
+      if (!active) return;
       if (autoRescanRuns >= 3) {
-        observer.disconnect();
+        stop();
+        return;
+      }
+      if (autoAdsBusy) {
+        // Do not burn a rescan pass while the initial Snap round is running.
+        autoRescanTimer = setTimeout(runRescan, 1200);
+        return;
+      }
+      autoRescanRuns += 1;
+      void autoHideAds();
+    };
+    observer = new MutationObserver(() => {
+      if (!active) return;
+      if (autoRescanRuns >= 3) {
+        stop();
         return;
       }
       clearTimeout(autoRescanTimer);
-      autoRescanTimer = setTimeout(() => {
-        autoRescanRuns += 1;
-        void autoHideAds();
-      }, 1200);
+      autoRescanTimer = setTimeout(runRescan, 1200);
     });
     observer.observe(document.body, { childList: true, subtree: true });
-    setTimeout(() => observer.disconnect(), 20000);
+    // Stop watching new mutations after 20 s, but let an already scheduled
+    // rescan wait for a slow initial Snap round instead of dropping it.
+    setTimeout(() => {
+      try { observer.disconnect(); } catch (_) { /* noop */ }
+    }, 20000);
   }
 
   async function autoDetectLegalese() {
@@ -2334,10 +2363,12 @@
 
   // Keyboard path for the same action: no mouse needed to explain a selection.
   document.addEventListener('keydown', (event) => {
-    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (String(event.key).toLowerCase() !== 'e') return;
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+    if (event.code !== 'KeyE' && String(event.key).toLowerCase() !== 'e') return;
+    if (editableNode(event.target)) return;
     const selection = window.getSelection ? window.getSelection() : null;
-    const text = selection ? String(selection).trim() : '';
+    if (!selection || editableNode(selection.anchorNode) || editableNode(selection.focusNode)) return;
+    const text = String(selection).trim();
     if (!text) return;
     event.preventDefault();
     explainText(text.slice(0, 20000));

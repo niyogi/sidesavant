@@ -262,7 +262,7 @@ So undo restores the exact inline values that were there before hiding, and remo
 The two preference switches in `common/prefs.js` turn the manual actions into opt-in automatic ones. Automation runs in the content script on page load, not when the panel opens.
 
 - `runAutomation()` waits for the page to be visible (background tabs defer), reads the key and preferences, and returns on an excluded domain. It runs once per page load.
-- `autoHideAds()` calls the same candidate heuristics with a `WeakSet` of already-judged elements, sends the descriptors through `common/ads.js` to the background Snap proxy, and hides the chosen ids. A `MutationObserver` window (up to 3 rescans, 20 s) catches late-injected ads without re-asking about the same nodes.
+- `autoHideAds()` calls the same candidate heuristics with a `WeakSet` of already-judged elements, sends the descriptors through `common/ads.js` to the background Snap proxy, and hides the chosen ids. A `MutationObserver` window (up to 3 rescans, 20 s) catches late-injected ads without re-asking about the same nodes. Elements are marked judged only after Snap succeeds, and a scheduled rescan waits instead of burning a pass while a Snap round is in flight.
 - Every collection carries a scan id. `page:hide` rejects a stale id, so an in-flight Snap answer cannot hide elements that belong to a newer collection.
 - `autoDetectLegalese()` sends a 7,000-character sample to Snap with one `noul` question (30 s timeout). At 0.6 or higher it opens the panel and queues a plain-English summary prompt; the panel auto-submits it when ready and idle.
 - Domains are normalized to bare lowercase hosts and matched by suffix: `example.com` covers `news.example.com`.

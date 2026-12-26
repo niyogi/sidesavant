@@ -388,9 +388,17 @@
       <div class="history-foot">
         <div class="history-foot-actions">
           <button class="primary-btn" id="new-chat" type="button">New chat</button>
-          <button class="ghost-btn history-clear" id="history-clear" type="button">Clear history</button>
+          <button class="ghost-btn history-clear" id="history-clear" type="button" aria-haspopup="dialog" aria-controls="history-clear-confirm" aria-expanded="false">Clear history</button>
         </div>
         <span class="history-note">Saved locally in this browser.</span>
+      </div>
+      <div class="confirm clear-confirm" id="history-clear-confirm" hidden role="alertdialog" aria-labelledby="history-clear-title" aria-describedby="history-clear-copy">
+        <p class="confirm-title" id="history-clear-title">Clear history?</p>
+        <p class="confirm-copy" id="history-clear-copy">This permanently removes every archived conversation from this browser.</p>
+        <div class="confirm-actions">
+          <button class="ghost-btn" id="history-clear-cancel" type="button">Cancel</button>
+          <button class="primary-btn" id="history-clear-go" type="button">Clear all</button>
+        </div>
       </div>
     </div>
   </section>
@@ -410,8 +418,16 @@
         <p class="prompts-empty-sub">Hover one of your messages and tap the bookmark to keep it here.</p>
       </div>
       <div class="prompts-foot">
-        <button class="ghost-btn prompts-clear" id="prompts-clear" type="button">Clear all</button>
+        <button class="ghost-btn prompts-clear" id="prompts-clear" type="button" aria-haspopup="dialog" aria-controls="prompts-clear-confirm" aria-expanded="false">Clear all</button>
         <span class="prompts-note">Saved locally in this browser.</span>
+      </div>
+      <div class="confirm clear-confirm" id="prompts-clear-confirm" hidden role="alertdialog" aria-labelledby="prompts-clear-title" aria-describedby="prompts-clear-copy">
+        <p class="confirm-title" id="prompts-clear-title">Clear saved prompts?</p>
+        <p class="confirm-copy" id="prompts-clear-copy">This permanently removes every saved prompt from this browser.</p>
+        <div class="confirm-actions">
+          <button class="ghost-btn" id="prompts-clear-cancel" type="button">Cancel</button>
+          <button class="primary-btn" id="prompts-clear-go" type="button">Clear all</button>
+        </div>
       </div>
     </div>
   </section>
