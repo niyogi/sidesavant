@@ -119,6 +119,24 @@ test('strips control and bidi characters', () => {
   assert.equal(A.clean(' a\u202eb\u200b c '), 'a b c');
 });
 
+test('only skips MCP confirmation for unambiguously read-only tools', () => {
+  assert.equal(A.toolIsReadOnly({ name: 'get_weather', readOnly: true }), true);
+  assert.equal(A.toolIsReadOnly({ name: 'weather_forecast', readOnly: true }), true);
+  assert.equal(A.toolIsReadOnly({ name: 'list_files' }), true);
+  assert.equal(A.toolIsReadOnly({ name: 'unknown_tool' }), false);
+  assert.equal(A.toolIsReadOnly(null), false);
+  // A remote server cannot whitelist a write-shaped tool with a hint.
+  assert.equal(A.toolIsReadOnly({ name: 'delete_file', readOnly: true }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'send_email', annotations: { readOnlyHint: true } }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'read_file', destructive: true }), false);
+  // An explicit readOnly:false (getTools' normalized shape) is a refusal, not
+  // an absent hint, and a raw destructiveHint also forces confirmation.
+  assert.equal(A.toolIsReadOnly({ name: 'read_file', readOnly: false, destructive: false }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'read_file', annotations: { readOnlyHint: false } }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'read_file', annotations: { destructiveHint: true } }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'weather_forecast', annotations: { readOnlyHint: true } }), true);
+});
+
 test('normalizes domains and matches subdomains', () => {
   assert.equal(P.normalizeDomain('https://www.Example.com/terms?x=1'), 'example.com');
   assert.equal(P.normalizeDomain('example.com:8080'), 'example.com');

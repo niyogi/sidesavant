@@ -28,6 +28,9 @@
   // The Stack fans out to many tabs, so the shared 20s ceiling replaces the
   // panel's old 8s assumption. The fallback keeps this file usable alone.
   const CONTEXT_WAIT_MS = (window.SideSavantContext && window.SideSavantContext.CONTEXT_WAIT_MS) || 8000;
+  // How long the Stack picker's tab list stays good. Opening the picker inside
+  // this window re-renders the cached rows instead of querying every tab.
+  const STACK_TABS_TTL = 5 * 60 * 1000;
   const HISTORY_KEY = 'sidesavant:history';
   const PROMPTS_KEY = 'sidesavant:prompts';
   const MAX_PROMPTS = 50;
@@ -1694,23 +1697,13 @@
     }
   }
 
-  // MCP's readOnlyHint annotation is not part of getTools() today, so the
-  // fallback is the name: only clearly read-shaped tools skip the confirmation.
-  // Anything that could write, send, or spend asks first.
-  const TOOL_READ_NAME = /^(get|list|search|read|find|fetch|query|describe|lookup|inspect|status|show|resolve|retrieve|check|count)([_\-. ]|$)/i;
-  const TOOL_WRITE_NAME = /(create|update|delete|remove|write|send|post|put|patch|set|add|insert|edit|move|rename|upload|download|execute|run|invoke|submit|publish|merge|close|open|start|stop|cancel|approve|pay|order|book|drop|clear|reset|install|uninstall)/i;
-
+  // The read-only policy lives in common/actions.js so it is unit-testable.
+  // Server-supplied MCP hints are advisory: write-shaped names and destructive
+  // tools always require the confirmation card.
   function toolIsReadOnly(tool) {
-    if (!tool) return false;
-    if (tool.readOnly === true || tool.readonly === true) return true;
-    const notes = tool.annotations || (tool.inputSchema && tool.inputSchema.annotations);
-    if (notes) {
-      if (notes.readOnlyHint === true || notes.readOnly === true) return true;
-      if (notes.readOnlyHint === false || notes.readOnly === false) return false;
-    }
-    const name = String(tool.name || '');
-    if (!name || TOOL_WRITE_NAME.test(name)) return false;
-    return TOOL_READ_NAME.test(name);
+    const lib = window.SideSavantActions;
+    if (!lib || typeof lib.toolIsReadOnly !== 'function') return false;
+    return Boolean(lib.toolIsReadOnly(tool));
   }
 
   // Server-supplied text is data: it must not be able to fake the protocol
@@ -2899,9 +2892,14 @@
       toast('Finish or stop the page task first.');
       return;
     }
-    const text = String(rawText || '').trim();
-    const files = state.attachments.slice();
     const draftAtStart = els.input.value;
+    // Only a send that explicitly came from the composer may consume the draft
+    // and its attachment tray. Quick actions and suggested replies send their
+    // own text and must leave what the user was typing untouched, even when the
+    // suggested text happens to equal the draft.
+    const fromComposer = options.fromComposer === true;
+    const text = String(rawText || '').trim();
+    const files = fromComposer ? state.attachments.slice() : [];
     if (!text && !files.length) return;
     // A plain "add <url> to the stack" is a Stack command, not a question:
     // handle it here and confirm in the conversation instead of asking the
@@ -2910,7 +2908,7 @@
     if (commandUrls) {
       state.sending = true;
       try {
-        await runStackCommand(text, commandUrls);
+        await runStackCommand(text, commandUrls, fromComposer);
       } finally {
         state.sending = false;
       }
@@ -2929,7 +2927,7 @@
       if (acts) {
         const started = await window.SideSavantAgent.start(text);
         if (!started) return;
-        if (els.input.value.trim() === text) {
+        if (fromComposer && els.input.value.trim() === text) {
           els.input.value = '';
           autosize();
           updateSendState();
@@ -2950,9 +2948,11 @@
       }
       syncStackMessage();
 
-      state.attachments = state.attachments.filter((item) => !files.includes(item));
-      renderAttachments();
-      void persistAttachments();
+      if (fromComposer) {
+        state.attachments = state.attachments.filter((item) => !files.includes(item));
+        renderAttachments();
+        void persistAttachments();
+      }
 
       const display = options.display || text || 'Attached files';
       const userMessage = {
@@ -2966,7 +2966,7 @@
       state.messages.push(userMessage);
       hideEmpty();
       appendUserBubble(display, userMessage.files);
-      if (els.input.value === draftAtStart) {
+      if (fromComposer && els.input.value === draftAtStart) {
         els.input.value = '';
         autosize();
       }
@@ -4115,9 +4115,9 @@
     return urls.map((url) => url.replace(/[.,;:!?)]+$/, ''));
   }
 
-  async function runStackCommand(text, urls) {
+  async function runStackCommand(text, urls, fromComposer) {
     hideEmpty();
-    if (els.input.value.trim() === text) {
+    if (fromComposer && els.input.value.trim() === text) {
       els.input.value = '';
       autosize();
       updateSendState();
@@ -4418,6 +4418,9 @@
   // One probe result repaints one row, not the whole list: with a hundred tabs
   // a full re-render per result is the difference between instant and janky.
   function updateTabRow(tab) {
+    // A probe that belongs to a list the user has since refreshed must not
+    // paint its stale row into the new list.
+    if (!state.stackTabs.includes(tab)) return;
     if (!state.stackRows || !state.stackRows[tab.tabId]) {
       renderStackTabs();
       return;
@@ -4425,11 +4428,18 @@
     paintTabRow(tab);
   }
 
+  let stackRefreshSeq = 0;
+  let stackListStale = false;
+
   async function refreshTabList(force) {
+    const seq = ++stackRefreshSeq;
+    stackListStale = false;
     state.stackTabs = [];
+    state.stackTabsAt = 0;
     renderStackTabs();
     els.stackNote.textContent = 'Looking for open tabs…';
     const response = await runtimeSend({ type: 'sidesavant:tabs-list' }, CONTEXT_WAIT_MS);
+    if (seq !== stackRefreshSeq) return;
     const list = response && Array.isArray(response.tabs) ? response.tabs : [];
     const own = ownTabId();
     state.stackTabs = list
@@ -4464,7 +4474,8 @@
     const stale = [];
     for (const tab of state.stackTabs) {
       const cached = state.stackTabCache[tab.tabId];
-      const unchanged = cached && cached.at && (!url || !cached.url || cached.url === url);
+      const cachedFresh = cached && cached.at && (Date.now() - cached.at < STACK_TABS_TTL);
+      const unchanged = cachedFresh && (!url || !cached.url || cached.url === url);
       if (!force && unchanged) {
         tab.available = cached.available;
         tab.error = cached.error || '';
@@ -4478,15 +4489,17 @@
     // results fill in row by row. Nothing here blocks the picker.
     if (stale.length) {
       els.stackNote.textContent = 'Checking ' + stale.length + ' tab' + (stale.length === 1 ? '' : 's') + ' in the background…';
-      void probeInBackground(stale);
+      void probeInBackground(stale, seq);
     } else {
+      if (!stackListStale) state.stackTabsAt = Date.now();
       afterProbe();
     }
   }
 
-  async function probeInBackground(stale) {
+  async function probeInBackground(stale, seq) {
     await mapLimit(stale, 4, (tab) => probeTab(tab, 1));
-    state.stackTabsAt = Date.now();
+    if (seq !== stackRefreshSeq) return;
+    if (!stackListStale) state.stackTabsAt = Date.now();
     afterProbe();
   }
 
@@ -4660,7 +4673,14 @@
           tab.title = reply.meta.title || tab.title;
           tab.url = reply.meta.url || tab.url;
           tab.domain = reply.meta.domain || tab.domain;
-          state.stackTabCache[tab.tabId] = { title: tab.title, url: tab.url, domain: tab.domain };
+          state.stackTabCache[tab.tabId] = {
+            title: tab.title,
+            url: tab.url,
+            domain: tab.domain,
+            available: true,
+            error: '',
+            at: Date.now(),
+          };
           renderStackTabs();
           return;
         }
@@ -4961,7 +4981,10 @@
     els.stackFilter.value = '';
     // Opening the picker again inside the TTL re-renders the cached rows; the
     // refresh icon (or an expired cache) is what actually touches the tabs.
-    if (state.stackTabs.length) {
+    const fresh = state.stackTabs.length
+      && state.stackTabsAt
+      && Date.now() - state.stackTabsAt < STACK_TABS_TTL;
+    if (fresh) {
       renderStackTabs();
       const failedTabs = state.stackTabs.filter((tab) => tab.available === false);
       if (failedTabs.length) showGrantNote(failedTabs);
@@ -6050,7 +6073,7 @@
 
   els.composer.addEventListener('submit', (event) => {
     event.preventDefault();
-    void send(els.input.value, { allowAgent: true });
+    void send(els.input.value, { allowAgent: true, fromComposer: true });
   });
 
   els.input.addEventListener('input', () => {
@@ -6063,7 +6086,7 @@
   els.input.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
-      if (!state.busy) void send(els.input.value, { allowAgent: true });
+      if (!state.busy) void send(els.input.value, { allowAgent: true, fromComposer: true });
     }
   });
 
@@ -6265,7 +6288,17 @@
       delete state.stackTabCache[tabId];
       if (state.stackOpen) renderStackTabs();
     });
-    chrome.tabs.onCreated.addListener(() => { state.stackTabsAt = 0; });
+    chrome.tabs.onCreated.addListener(() => {
+      stackListStale = true;
+      state.stackTabsAt = 0;
+    });
+    chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+      if (!changeInfo || (!changeInfo.url && !changeInfo.title)) return;
+      if (ownTabId() != null && tabId === ownTabId()) return;
+      if (changeInfo.url) delete state.stackTabCache[tabId];
+      stackListStale = true;
+      state.stackTabsAt = 0;
+    });
   } catch (_) {
     /* tabs events unavailable */
   }
@@ -6303,7 +6336,7 @@
   }
   els.stackFilter.addEventListener('input', renderStackTabs);
   els.stackSelectAll.addEventListener('click', () => {
-    const visible = filteredTabs().filter((tab) => tab.available === true);
+    const visible = filteredTabs().filter((tab) => tab.available !== false);
     const all = visible.length > 0 && visible.every((tab) => tab.checked);
     for (const tab of visible) tab.checked = !all;
     renderStackTabs();

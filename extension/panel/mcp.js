@@ -519,10 +519,10 @@
           name: tool.name,
           description: tool.description,
           inputSchema: tool.inputSchema,
-          // MCP hints are advisory and untrusted: a JSON boolean true is the
-          // only thing that turns either flag on, and nothing else from the
-          // annotations object is forwarded.
-          readOnly: annotations.readOnlyHint === true,
+          // MCP hints are advisory and untrusted: keep an explicit boolean
+          // readOnlyHint (so an explicit false is not lost) and a strict
+          // destructive hint, and forward nothing else from annotations.
+          readOnly: typeof annotations.readOnlyHint === 'boolean' ? annotations.readOnlyHint : null,
           destructive: annotations.destructiveHint === true,
         });
       }

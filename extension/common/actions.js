@@ -21,6 +21,12 @@
 
   const SENSITIVE_RE = /password|passcode|one.?time|\botp\b|verification code|card|cc-|cvc|cvv|ssn|social security|routing|iban|account number|api.?key|secret|token/i;
 
+  // MCP tool names are classified conservatively before a call may skip the
+  // confirmation card. A remote server's readOnlyHint is advisory and can
+  // never override a write-shaped name or a destructive annotation.
+  const TOOL_READ_NAME = /^(get|list|search|read|find|fetch|query|describe|lookup|inspect|status|show|resolve|retrieve|check|count)([_\-. ]|$)/i;
+  const TOOL_WRITE_NAME = /(create|update|delete|remove|write|send|post|put|patch|set|add|insert|edit|move|rename|upload|download|execute|run|invoke|submit|publish|merge|close|open|start|stop|cancel|approve|pay|order|book|drop|clear|reset|install|uninstall)/i;
+
   function clean(value, max = 240) {
     return String(value == null ? '' : value)
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e]/g, ' ')
@@ -160,6 +166,25 @@
     return RISKY_RE.test(values.filter(Boolean).join(' '));
   }
 
+  // True only when a tool is unambiguously read-only. Write-shaped names and
+  // the destructive hint always require confirmation; readOnly annotations
+  // may only whitelist otherwise neutral names such as "weather_forecast".
+  function toolIsReadOnly(tool) {
+    if (!tool || typeof tool !== 'object') return false;
+    const name = String(tool.name || '');
+    if (!name || TOOL_WRITE_NAME.test(name)) return false;
+    if (tool.destructive === true || tool.destructiveHint === true) return false;
+    const notes = tool.annotations || (tool.inputSchema && tool.inputSchema.annotations);
+    if (notes) {
+      if (notes.destructiveHint === true || notes.destructive === true) return false;
+      if (notes.readOnlyHint === false || notes.readOnly === false) return false;
+    }
+    if (tool.readOnly === false || tool.readonly === false) return false;
+    if (tool.readOnly === true || tool.readonly === true) return true;
+    if (notes && (notes.readOnlyHint === true || notes.readOnly === true)) return true;
+    return TOOL_READ_NAME.test(name);
+  }
+
   function elementLine(element) {
     const bits = ['[' + element.id + ']', '<' + element.tag + '>'];
     if (element.role) bits.push('role=' + element.role);
@@ -243,6 +268,7 @@
     parsePlan,
     validatePlan,
     isRiskyText,
+    toolIsReadOnly,
     safeHttpUrl,
     sensitiveField,
     elementLine,

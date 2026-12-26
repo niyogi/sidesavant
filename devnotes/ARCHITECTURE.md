@@ -114,6 +114,10 @@ it posts `host:hidden`. The panel's close button and Escape handling send
 `panel:close` to the host. Page-side Escape closes the panel only when it is
 open. The panel requests page context itself on boot (`ensureContext`) and caches it for 2.5 s.
 
+Quick actions and suggested-reply chips call `send()` with their own text and
+do not consume the composer draft or attachment tray; only explicit composer
+submissions (form submit or Enter, `fromComposer: true`) clear them.
+
 ### Width
 
 The left edge is a pointer-capture drag handle. Width is clamped to 340–720 px
@@ -352,6 +356,11 @@ the end of the current selection. Hover expands it to "Explain this"; the click
 opens the panel and queues `explain this:` plus the selection (20,000 char cap).
 The panel adds page context and submits when idle, or appends to the composer
 when busy.
+
+**MCP tools.** The read-only policy in `common/actions.js` never lets a remote
+server's `readOnlyHint` override a write-shaped tool name or a destructive hint;
+write-shaped tools always go through the confirmation card. The policy is
+unit-tested in `scripts/smoke.mjs`.
 
 **History.** `panel/panel.js` archives visible turns in
 `sidesavant:history` (local, 30 records / ~3 MB) and writes the conversation id

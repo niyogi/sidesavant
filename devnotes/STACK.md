@@ -251,11 +251,15 @@ Picker polish, verified in Chrome:
 
 Picker responsiveness, verified in Chrome:
 
-- The tab list is cached for five minutes (`STACK_TABS_TTL`) with each tab's
-  probe result, so reopening the picker re-renders instead of touching every
-  tab. The refresh icon (`#stack-refresh`) forces a full re-probe.
-- `chrome.tabs.onRemoved` drops a tab from the cache and `onCreated` marks the
-  list stale.
+- The tab list and each tab's probe result are cached for five minutes
+  (`STACK_TABS_TTL`), so reopening the picker re-renders instead of touching
+  every tab. The refresh icon (`#stack-refresh`) forces a full re-probe.
+- `chrome.tabs.onRemoved` drops a tab from the cache; `onCreated` and
+  `onUpdated` (URL or title changes) mark the list stale, so the next open
+  re-queries tabs and re-probes changed ones. A refresh that is superseded by
+  a newer one cannot mark the newer list fresh (`stackRefreshSeq`).
+- Select all includes tabs whose background probe is still in flight, matching
+  the rows (only `available === false` is disabled).
 - Host access also un-redacts `url`/`title` in `chrome.tabs.query`, so the
   background now passes those through and real names appear even for tabs the
   content script cannot reach.
