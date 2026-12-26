@@ -58,6 +58,7 @@
   let shadow = null;
   let frame = null;
   let wrap = null;
+  let highlightHost = null;
   let tabId = null;
   let open = false;
   let width = DEFAULT_WIDTH;
@@ -161,11 +162,11 @@
   let textObserver = null;
 
   function ownNode(node) {
-    if (!host && !pickerHost) return false;
+    if (!host && !pickerHost && !highlightHost) return false;
     let el = node;
     if (el && el.nodeType !== Node.ELEMENT_NODE) el = el.parentElement;
     while (el) {
-      if (el === host || el === pickerHost) return true;
+      if (el === host || el === pickerHost || el === highlightHost) return true;
       el = el.parentElement;
     }
     return false;
@@ -187,7 +188,13 @@
     if (textObserver || typeof MutationObserver === 'undefined' || !document.documentElement) return;
     try {
       textObserver = new MutationObserver(noteDomChanges);
-      textObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+      textObserver.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['style', 'class', 'hidden', 'aria-hidden', 'open', 'alt', 'role'],
+      });
     } catch (_) {
       textObserver = null;
     }
@@ -239,7 +246,7 @@
       }
     };
     const visible = (el) => {
-      if (SKIP_TAGS.has(el.tagName)) return false;
+      if (SKIP_TAGS.has(String(el.tagName || '').toUpperCase())) return false;
       if (el.getAttribute('aria-hidden') === 'true') return false;
       if (el === host) return false;
       try {
@@ -384,7 +391,7 @@
         listDepth: state.listDepth || 0,
         prefix: state.prefix || '',
       };
-      const tag = el.tagName;
+      const tag = String(el.tagName || '').toUpperCase();
       if (/^H[1-6]$/.test(tag)) {
         emitHeading(el, next);
         return;
@@ -616,8 +623,8 @@
       el.style.setProperty('display', 'none', 'important');
       count += 1;
     }
-    // Hiding is a style-only change, which the extraction cache's observer
-    // does not watch for; drop the cached text ourselves.
+    // Drop the cached text immediately instead of waiting for the observer
+    // callback to bump the epoch for the style mutation.
     if (count) textCache = null;
     return { hidden: count, undoable: hidden.size };
   }
@@ -659,7 +666,6 @@
   // picks one; this binds that id to the exact node it scored, so a stale or
   // ambiguous label can never resolve to a different element by accident.
   const agentElements = new Map();
-  let highlightHost = null;
   let highlightRing = null;
   let highlightLabel = null;
   let highlightTimer = null;
@@ -753,7 +759,8 @@
         const text = String(node.nodeValue || '').replace(/\s+/g, ' ').trim();
         if (!text) continue;
         const parent = node.parentElement;
-        if (!parent || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG|CANVAS)$/.test(parent.tagName)) continue;
+        if (!parent || parent.isContentEditable) continue;
+        if (parent.closest('script, style, noscript, template, svg, canvas, textarea, select, [contenteditable="true"]')) continue;
         parts.push(text);
         total += text.length + 1;
       }
@@ -957,6 +964,7 @@
         return { ok: false, error: 'new-tab', href: el.href, message: 'That link opens a new tab; I can go there directly instead.' };
       }
       const before = location.href;
+      const beforeChecked = typeof el.checked === 'boolean' ? el.checked : null;
       let mutations = 0;
       const observer = new MutationObserver((records) => { mutations += records.length; });
       try { observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true }); } catch (_) { /* noop */ }
@@ -964,7 +972,8 @@
       el.click();
       await sleep(420);
       try { observer.disconnect(); } catch (_) { /* noop */ }
-      if (!mutations && location.href === before) {
+      const toggled = beforeChecked !== null && el.checked !== beforeChecked;
+      if (!mutations && !toggled && location.href === before) {
         // Some sites listen for the pointer sequence, not the click event.
         try {
           const opts = { bubbles: true, cancelable: true, view: window };
@@ -975,7 +984,10 @@
         } catch (_) { /* noop */ }
         await sleep(180);
       }
-      return { ok: true, changed: mutations > 0 || location.href !== before, url: location.href };
+      const changed = mutations > 0
+        || location.href !== before
+        || (beforeChecked !== null && el.checked !== beforeChecked);
+      return { ok: true, changed, url: location.href };
     }
 
     if (kind === 'type') {
@@ -1129,17 +1141,19 @@
     try {
       const collected = collectAdCandidates(autoSeen);
       if (!collected.candidates.length) return;
-      // Judge each element once. Mark before the await so a rescan while Snap
-      // is thinking cannot ask about the same nodes again.
-      for (const candidate of collected.candidates) {
-        const el = candidates.get(candidate.id);
-        if (el) autoSeen.add(el);
-      }
+      // Snapshot the nodes now: a manual scan while Snap is thinking replaces
+      // the positional c0… ids in the shared candidates map.
+      const judged = collected.candidates
+        .map((candidate) => candidates.get(candidate.id))
+        .filter(Boolean);
       const ids = await SideSavantAds.classify({
         meta: collected.meta,
         candidates: collected.candidates,
         snap: snapViaWorker,
       });
+      // Only mark elements judged after Snap succeeded, so a transient
+      // failure leaves them eligible for the next late-ad rescan.
+      for (const el of judged) autoSeen.add(el);
       if (ids.length) hideByIds(collected.scanId, ids);
     } catch (_) {
       /* automation never interrupts the page */
@@ -1152,19 +1166,46 @@
   // the already-judged set, and stop after a few passes.
   function watchForLateAds() {
     if (!document.body || typeof MutationObserver === 'undefined') return;
-    const observer = new MutationObserver(() => {
+    let active = true;
+    let observer = null;
+    const stop = () => {
+      if (!active) return;
+      active = false;
+      clearTimeout(autoRescanTimer);
+      autoRescanTimer = null;
+      if (observer) {
+        try { observer.disconnect(); } catch (_) { /* noop */ }
+      }
+    };
+    const runRescan = () => {
+      if (!active) return;
       if (autoRescanRuns >= 3) {
-        observer.disconnect();
+        stop();
+        return;
+      }
+      if (autoAdsBusy) {
+        // Do not burn a rescan pass while the initial Snap round is running.
+        autoRescanTimer = setTimeout(runRescan, 1200);
+        return;
+      }
+      autoRescanRuns += 1;
+      void autoHideAds();
+    };
+    observer = new MutationObserver(() => {
+      if (!active) return;
+      if (autoRescanRuns >= 3) {
+        stop();
         return;
       }
       clearTimeout(autoRescanTimer);
-      autoRescanTimer = setTimeout(() => {
-        autoRescanRuns += 1;
-        void autoHideAds();
-      }, 1200);
+      autoRescanTimer = setTimeout(runRescan, 1200);
     });
     observer.observe(document.body, { childList: true, subtree: true });
-    setTimeout(() => observer.disconnect(), 20000);
+    // Stop watching new mutations after 20 s, but let an already scheduled
+    // rescan wait for a slow initial Snap round instead of dropping it.
+    setTimeout(() => {
+      try { observer.disconnect(); } catch (_) { /* noop */ }
+    }, 20000);
   }
 
   async function autoDetectLegalese() {
@@ -2328,10 +2369,12 @@
 
   // Keyboard path for the same action: no mouse needed to explain a selection.
   document.addEventListener('keydown', (event) => {
-    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (String(event.key).toLowerCase() !== 'e') return;
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+    if (event.code !== 'KeyE' && String(event.key).toLowerCase() !== 'e') return;
+    if (editableNode(event.target)) return;
     const selection = window.getSelection ? window.getSelection() : null;
-    const text = selection ? String(selection).trim() : '';
+    if (!selection || editableNode(selection.anchorNode) || editableNode(selection.focusNode)) return;
+    const text = String(selection).trim();
     if (!text) return;
     event.preventDefault();
     explainText(text.slice(0, 20000));

@@ -38,6 +38,15 @@
     'Return the schema only.',
   ].join('\n');
 
+  const RISK_QUESTION = {
+    type: 'noul',
+    instructions: 'Would using the picked element cause a consequential or irreversible action (purchase, payment, delete, send, submit an application)?',
+    criteria: {
+      true: 'It pays, buys, deletes, sends, submits an application, or otherwise cannot be undone',
+      false: 'It searches, navigates, opens, adds to a cart, or fills a field',
+    },
+  };
+
   const PLAN_FORMAT = {
     type: 'json_schema',
     json_schema: {
@@ -350,6 +359,10 @@
     return Boolean(task) || running;
   }
 
+  function isRunning() {
+    return Boolean(running || (task && ['running', 'navigating'].includes(task.status)));
+  }
+
   function isBusy() {
     return running || Boolean(task && ['running', 'navigating', 'waiting', 'confirm'].includes(task.status));
   }
@@ -604,7 +617,11 @@
     // valueRef), so the select value travels in the payload.
     if (action.kind === 'type' && action.value) {
       valueRef = 'v' + newId();
-      const staged = await localSet('sidesavant:actvalue:' + valueRef, { value: action.value, at: Date.now() });
+      const staged = await localSet('sidesavant:actvalue:' + valueRef, {
+        value: action.value,
+        at: Date.now(),
+        tabId: bridge && bridge.tabId != null ? String(bridge.tabId) : '',
+      });
       if (!staged) {
         task.status = 'paused';
         agentStatus = 'Could not stage the text securely.';
@@ -839,23 +856,15 @@
           instructions: 'Which element should this action use?',
           criteria,
         },
-        risky: {
-          type: 'noul',
-          instructions: 'Would using the picked element cause a consequential or irreversible action (purchase, payment, delete, send, submit an application)?',
-          criteria: {
-            true: 'It pays, buys, deletes, sends, submits an application, or otherwise cannot be undone',
-            false: 'It searches, navigates, opens, adds to a cart, or fills a field',
-          },
-        },
+        risky: RISK_QUESTION,
       },
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(45000)]) : AbortSignal.timeout(45000),
     }));
 
-    const riskRaw = response && response.answers && response.answers.risky && response.answers.risky.noul;
-    const risk = typeof riskRaw === 'boolean' ? (riskRaw ? 1 : 0) : riskRaw;
-    const riskKnown = typeof risk === 'number';
+    const firstRisk = A.normalizeRisk(response && response.answers && response.answers.risky && response.answers.risky.noul);
 
-    const finishPick = (element, confidence) => {
+    const finishPick = (element, confidence, verdict) => {
+      const risk = verdict || { risky: true, riskKnown: false };
       const searchy = element.type === 'search'
         || Boolean(element.formSearch)
         || /search|find|query/i.test([element.label, element.placeholder, element.role].filter(Boolean).join(' '));
@@ -863,8 +872,8 @@
         ok: true,
         id: element.id,
         summary: A.clean([element.tag, element.label || element.placeholder || element.href].filter(Boolean).join(' · '), 120),
-        risky: riskKnown && risk >= 0.5,
-        riskKnown,
+        risky: risk.risky,
+        riskKnown: risk.riskKnown,
         searchy,
         sensitive: A.sensitiveField(element),
         navigation: element.tag === 'a' || element.role === 'link',
@@ -888,7 +897,7 @@
       && pick.confidence >= 0.55 && margin >= 0.08;
     if (confident) {
       const element = eligible.find((item) => item.id === pick.choice);
-      if (element) return finishPick(element, pick.confidence);
+      if (element) return finishPick(element, pick.confidence, firstRisk);
     }
 
     // One sharper second pass over the finalists only. If the first pass was
@@ -905,13 +914,17 @@
             instructions: 'Which ONE element exactly matches: ' + action.intent + '? Prefer the specific product or field over a sponsored ad, a brand link, or navigation.',
             criteria: retryCriteria,
           },
+          risky: RISK_QUESTION,
         },
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(45000)]) : AbortSignal.timeout(45000),
       });
       const retryPick = retry && retry.answers && retry.answers.pick;
       if (retryPick && retryPick.choice !== 'none' && typeof retryPick.confidence === 'number' && retryPick.confidence >= 0.5) {
         const element = finalists.find((item) => item.id === retryPick.choice);
-        if (element) return finishPick(element, retryPick.confidence);
+        if (element) {
+          const retryRisk = A.normalizeRisk(retry && retry.answers && retry.answers.risky && retry.answers.risky.noul);
+          return finishPick(element, retryPick.confidence, retryRisk);
+        }
       }
     }
 
@@ -1315,6 +1328,7 @@
     stop,
     restore,
     isActive,
+    isRunning,
     isBusy,
   };
 })();

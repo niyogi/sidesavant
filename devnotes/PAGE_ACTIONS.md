@@ -71,7 +71,7 @@ The **Ask selection** chip (`#selection-chip`, `data-action="selection"`) calls 
 
 1. It requests a fresh `page:context` (20 s timeout), falling back to `state.page`.
 2. If `page.meta.selection` is empty it toasts "Select some text on the page first." and does nothing else.
-3. Otherwise it pre-fills the composer with:
+3. Otherwise it appends the selection block to the composer (with a blank line when a draft already exists):
 
    ```
    About this selection:
@@ -80,7 +80,7 @@ The **Ask selection** chip (`#selection-chip`, `data-action="selection"`) calls 
 
    ```
 
-   resizes the textarea, updates the send button, and focuses the input.
+   resizes the textarea, updates the send button, focuses the input, saves the draft, and toasts "Added to your draft." when it appended to existing text.
 
 It does **not** send automatically; the user can edit the prompt or add attachments first. The selection is whatever was selected when the context was requested, capped at 20,000 characters.
 
@@ -262,7 +262,7 @@ So undo restores the exact inline values that were there before hiding, and remo
 The two preference switches in `common/prefs.js` turn the manual actions into opt-in automatic ones. Automation runs in the content script on page load, not when the panel opens.
 
 - `runAutomation()` waits for the page to be visible (background tabs defer), reads the key and preferences, and returns on an excluded domain. It runs once per page load.
-- `autoHideAds()` calls the same candidate heuristics with a `WeakSet` of already-judged elements, sends the descriptors through `common/ads.js` to the background Snap proxy, and hides the chosen ids. A `MutationObserver` window (up to 3 rescans, 20 s) catches late-injected ads without re-asking about the same nodes.
+- `autoHideAds()` calls the same candidate heuristics with a `WeakSet` of already-judged elements, sends the descriptors through `common/ads.js` to the background Snap proxy, and hides the chosen ids. A `MutationObserver` window (up to 3 rescans, 20 s) catches late-injected ads without re-asking about the same nodes. Elements are marked judged only after Snap succeeds, and a scheduled rescan waits instead of burning a pass while a Snap round is in flight.
 - Every collection carries a scan id. `page:hide` rejects a stale id, so an in-flight Snap answer cannot hide elements that belong to a newer collection.
 - `autoDetectLegalese()` sends a 7,000-character sample to Snap with one `noul` question (30 s timeout). At 0.6 or higher it opens the panel and queues a plain-English summary prompt; the panel auto-submits it when ready and idle.
 - Domains are normalized to bare lowercase hosts and matched by suffix: `example.com` covers `news.example.com`.
@@ -297,5 +297,5 @@ The two preference switches in `common/prefs.js` turn the manual actions into op
 - **Snapshot semantics.** Lazy-loaded or infinite-scroll content that is not in the DOM yet is missing. The walk reflects the page at request time.
 - **Stale fallback.** If the 20 s context request times out, the panel reuses `state.page`; if that is also absent, the question is sent with no page context.
 - **Dedupe by length.** `url|title|text.length` means a same-length edit to the page is not re-sent.
-- **Selection is manual.** The selection action only pre-fills the composer; it never sends. The selection may be stale by the time the user sends.
+- **Selection is manual.** The selection action only fills or appends to the composer; it never sends. The selection may be stale by the time the user sends.
 - **Untrusted page text.** Page text is placed in a hidden user message inside `<page_text>` tags, but it is not sanitized or treated as untrusted instructions. A page that contains prompt-injection text is passed to the model as-is.

@@ -126,8 +126,11 @@ def render_changelog(markdown: str) -> str:
             flush_para(); items.append(line[2:])
         elif not line.strip():
             flush_para(); flush_list()
+        elif items:
+            # A wrapped bullet continuation belongs to the open list item.
+            items[-1] += " " + line.strip()
         else:
-            flush_list(); para.append(line.strip())
+            para.append(line.strip())
     flush_para(); flush_list()
     return "\n".join(out)
 

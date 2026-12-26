@@ -119,6 +119,82 @@ test('strips control and bidi characters', () => {
   assert.equal(A.clean(' a\u202eb\u200b c '), 'a b c');
 });
 
+test('only skips MCP confirmation for unambiguously read-only tools', () => {
+  assert.equal(A.toolIsReadOnly({ name: 'get_weather', readOnly: true }), true);
+  assert.equal(A.toolIsReadOnly({ name: 'weather_forecast', readOnly: true }), true);
+  assert.equal(A.toolIsReadOnly({ name: 'list_files' }), true);
+  assert.equal(A.toolIsReadOnly({ name: 'unknown_tool' }), false);
+  assert.equal(A.toolIsReadOnly(null), false);
+  // A remote server cannot whitelist a write-shaped tool with a hint.
+  assert.equal(A.toolIsReadOnly({ name: 'delete_file', readOnly: true }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'send_email', annotations: { readOnlyHint: true } }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'read_file', destructive: true }), false);
+  // An explicit readOnly:false (getTools' normalized shape) is a refusal, not
+  // an absent hint, and a raw destructiveHint also forces confirmation.
+  assert.equal(A.toolIsReadOnly({ name: 'read_file', readOnly: false, destructive: false }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'read_file', annotations: { readOnlyHint: false } }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'read_file', annotations: { destructiveHint: true } }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'weather_forecast', annotations: { readOnlyHint: true } }), true);
+  // Compound and less-common write names: a read-shaped prefix must not win
+  // over a write verb anywhere in the name, with or without a server hint.
+  assert.equal(A.toolIsReadOnly({ name: 'search_and_replace' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'find_and_modify' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'get_and_buy' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'save_note', readOnly: true }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'transfer_funds', readOnly: true }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'archive_doc' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'revoke_key' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'enable_feature' }), false);
+  // Word tokens keep ordinary read names working: read-prefixed plurals and
+  // non-write nouns do not trip the write list.
+  assert.equal(A.toolIsReadOnly({ name: 'get_settings' }), true);
+  assert.equal(A.toolIsReadOnly({ name: 'list_assets' }), true);
+  assert.equal(A.toolIsReadOnly({ name: 'get_properties' }), true);
+  assert.equal(A.toolIsReadOnly({ name: 'search_docs' }), true);
+  // camelCase, kebab-case, dotted names, inflections, and compound verbs.
+  assert.equal(A.toolIsReadOnly({ name: 'searchAndReplace' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'get-and-buy' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'get.settings' }), true);
+  assert.equal(A.toolIsReadOnly({ name: 'overwrite_file', readOnly: true }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'rewrite_file', readOnly: true }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'truncate_table', readOnly: true }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'search_and_overwrite' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'list_deleted_items' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'get_updates' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'get_payments' }), false);
+});
+
+test('normalizes Snap risk verdicts and fails closed on unknown values', () => {
+  assert.deepEqual(A.normalizeRisk(0.2), { risk: 0.2, riskKnown: true, risky: false });
+  assert.deepEqual(A.normalizeRisk(0.5), { risk: 0.5, riskKnown: true, risky: true });
+  assert.deepEqual(A.normalizeRisk(true), { risk: 1, riskKnown: true, risky: true });
+  assert.deepEqual(A.normalizeRisk(false), { risk: 0, riskKnown: true, risky: false });
+  assert.deepEqual(A.normalizeRisk(1), { risk: 1, riskKnown: true, risky: true });
+  assert.deepEqual(A.normalizeRisk(undefined), { risk: null, riskKnown: false, risky: true });
+  assert.deepEqual(A.normalizeRisk('0.1'), { risk: null, riskKnown: false, risky: true });
+  assert.deepEqual(A.normalizeRisk(-1), { risk: null, riskKnown: false, risky: true });
+  assert.deepEqual(A.normalizeRisk(2), { risk: null, riskKnown: false, risky: true });
+});
+
+test('preserves whitespace and newlines in planner action values', () => {
+  const value = 'line 1\n\tline 2\n\nline 4  with  spaces';
+  const result = A.parsePlan(JSON.stringify({
+    plan: ['fill the note'],
+    action: {
+      kind: 'type', intent: 'write note', target: 'comment box', value,
+      url: '', question: '', fields: [], reason: '',
+    },
+  }));
+  assert.equal(result.ok, true);
+  assert.equal(result.action.value, value);
+  assert.equal(A.cleanValue('a\r\nb'), 'a\nb');
+  assert.equal(A.cleanValue('  keep  spaces  '), '  keep  spaces  ');
+  assert.equal(A.cleanValue('a\u202eb', 4000), 'a b');
+  assert.equal(A.cleanValue('x'.repeat(5000)).length, 4000);
+  // Single-line planner fields still collapse whitespace.
+  assert.equal(A.clean('  two  lines\nhere '), 'two lines here');
+});
+
 test('normalizes domains and matches subdomains', () => {
   assert.equal(P.normalizeDomain('https://www.Example.com/terms?x=1'), 'example.com');
   assert.equal(P.normalizeDomain('example.com:8080'), 'example.com');

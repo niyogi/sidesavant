@@ -483,8 +483,9 @@ async function closeHarvestTab(tabId) {
     await chrome.tabs.remove(tabId);
     return true;
   } catch (_) {
-    // Already gone (onRemoved may have taken the entry first).
-    await takeHarvestTab(tabId);
+    // The tab is already gone. Leave the harvest-tabs entry for the
+    // tabs.onRemoved cleanup so it can still recognize this run and keep its
+    // catalog record for the panel to consume.
     return false;
   }
 }
@@ -932,12 +933,19 @@ async function releaseOwnedRuns(ownerTabId) {
 }
 
 async function cleanupClosedTab(tabId) {
-  const harvest = await takeHarvestTab(tabId);
+  let harvest = await takeHarvestTab(tabId);
+  if (!harvest) {
+    // A finished harvest tab whose map entry was already dropped still has
+    // its run record for the panel; only the current session's record is kept.
+    const run = await localGet(CATALOG_KEY + tabId);
+    if (run && (await runIsCurrent(tabId, run))) harvest = { runId: run.runId };
+  }
   try {
     chrome.storage.session.remove([
       'sidesavant:chat:' + tabId,
       'sidesavant:draft:' + tabId,
       'sidesavant:stack:' + tabId,
+      'sidesavant:harvestSeen:' + tabId,
     ]).catch(() => {});
   } catch (_) {
     /* storage went away */
@@ -974,6 +982,7 @@ async function cleanupClosedTab(tabId) {
   } catch (_) {
     /* storage went away */
   }
+  await pruneStagedValues(tabId);
   await releaseOwnedRuns(tabId);
   void purgeStackDocuments(tabId);
 }
@@ -996,12 +1005,15 @@ const PER_TAB_PREFIXES = [
   'sidesavant:attachments:',
   'sidesavant:mount:',
   'sidesavant:task:',
+  'sidesavant:harvestSeen:',
   'sidesavant:catalog:',
   'sidesavant:catalog-stop:',
   'sidesavant:catalog-pause:',
 ];
 const CATALOG_PREFIXES = ['sidesavant:catalog:', 'sidesavant:catalog-stop:', 'sidesavant:catalog-pause:'];
 const CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const ACTVALUE_PREFIX = 'sidesavant:actvalue:';
+const ACTVALUE_MAX_AGE_MS = 60 * 1000;
 
 function perTabKey(key) {
   for (const prefix of PER_TAB_PREFIXES) {
@@ -1025,7 +1037,22 @@ function recordTime(value) {
   return Number(value.updatedAt) || Number(value.startedAt) || Number(value.at) || 0;
 }
 
+async function pruneStagedValues(closedTabId) {
+  const all = await localAll();
+  const now = Date.now();
+  const stale = [];
+  for (const [key, value] of Object.entries(all || {})) {
+    if (!key.startsWith(ACTVALUE_PREFIX)) continue;
+    const at = Number(value && value.at) || 0;
+    const owner = value && value.tabId != null ? String(value.tabId) : '';
+    const ownerClosed = closedTabId != null && owner && owner === String(closedTabId);
+    if (ownerClosed || !at || now - at > ACTVALUE_MAX_AGE_MS) stale.push(key);
+  }
+  if (stale.length) await localRemove(stale);
+}
+
 async function sweepPerTabKeys() {
+  await pruneStagedValues();
   let live;
   try {
     const tabs = await chrome.tabs.query({});

@@ -2216,7 +2216,7 @@ kbd {
 .history-body {
   display: flex;
   flex-direction: column;
-  min-height: 100%;
+  min-height: 0;
 }
 
 .history-list {
@@ -2545,6 +2545,20 @@ kbd {
 .history-note {
   font-size: calc(9.5px * var(--ts));
   color: var(--faint);
+}
+
+.confirm.clear-confirm {
+  margin-top: 8px;
+  padding: 8px 9px;
+}
+
+.confirm.clear-confirm .confirm-title {
+  font-size: calc(12px * var(--ts));
+}
+
+.confirm.clear-confirm .confirm-copy {
+  margin-bottom: 6px;
+  font-size: calc(10px * var(--ts));
 }
 
 /* ── Stack picker sheet ──────────────────────────────────────────────────── */

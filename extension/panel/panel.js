@@ -28,6 +28,9 @@
   // The Stack fans out to many tabs, so the shared 20s ceiling replaces the
   // panel's old 8s assumption. The fallback keeps this file usable alone.
   const CONTEXT_WAIT_MS = (window.SideSavantContext && window.SideSavantContext.CONTEXT_WAIT_MS) || 8000;
+  // How long the Stack picker's tab list stays good. Opening the picker inside
+  // this window re-renders the cached rows instead of querying every tab.
+  const STACK_TABS_TTL = 5 * 60 * 1000;
   const HISTORY_KEY = 'sidesavant:history';
   const PROMPTS_KEY = 'sidesavant:prompts';
   const MAX_PROMPTS = 50;
@@ -97,6 +100,10 @@
     historyList: $('history-list'),
     historyEmpty: $('history-empty'),
     historyClear: $('history-clear'),
+    historyClearConfirm: $('history-clear-confirm'),
+    historyClearCopy: $('history-clear-copy'),
+    historyClearCancel: $('history-clear-cancel'),
+    historyClearGo: $('history-clear-go'),
     newChat: $('new-chat'),
     newChatTop: $('new-chat-top'),
     // Saved prompts
@@ -107,6 +114,10 @@
     promptsList: $('prompts-list'),
     promptsEmpty: $('prompts-empty'),
     promptsClear: $('prompts-clear'),
+    promptsClearConfirm: $('prompts-clear-confirm'),
+    promptsClearCopy: $('prompts-clear-copy'),
+    promptsClearCancel: $('prompts-clear-cancel'),
+    promptsClearGo: $('prompts-clear-go'),
     apiKey: $('api-key'),
     revealKey: $('reveal-key'),
     saveKey: $('save-key'),
@@ -237,6 +248,8 @@
     reloadOpen: false,
     reloadTargets: [],
     clearOpen: false,
+    historyClearOpen: false,
+    promptsClearOpen: false,
     harvest: null,
     harvestTabId: null,
     harvestMode: 'items',
@@ -418,110 +431,14 @@
   // prose: held out of the transcript while it streams, parsed when the reply
   // settles, and never sent back to the model.
 
-  const SUGGESTIONS_OPEN = '<suggestions>';
-  const SUGGESTIONS_MAX = 4;
+  const Protocol = window.SideSavantProtocol;
+  const SUGGESTIONS_MAX = Protocol.SUGGESTIONS_MAX;
   const SUGGESTIONS_STATE_CHARS = 2000;
   const SUGGESTIONS_TIMEOUT_MS = 15000;
-  // Tool calls are the same kind of protocol block: held out of the
-  // transcript while streaming, parsed when the reply settles, and never
-  // shown as prose.
-  const TOOL_CALL_OPEN = '<tool_call>';
-
-  function parseSuggestions(text) {
-    const raw = String(text == null ? '' : text);
-    const pattern = /<suggestions>([\s\S]*?)<\/suggestions>/gi;
-    let match;
-    let last = null;
-    while ((match = pattern.exec(raw))) last = match;
-    if (!last) {
-      // A cut-off answer can end mid-block. Keep the prose, drop the marker.
-      return { text: visibleStreamText(raw).trim(), suggestions: [] };
-    }
-    const suggestions = last[1]
-      .split(/\r?\n/)
-      .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())
-      .filter(Boolean)
-      .filter((item, index, list) => list.indexOf(item) === index)
-      .slice(0, SUGGESTIONS_MAX);
-    const prose = raw.replace(/<suggestions>[\s\S]*?<\/suggestions>/gi, '').trim();
-    return { text: prose, suggestions: suggestions.length >= 2 ? suggestions : [] };
-  }
-
-  function stripSuggestionBlocks(text) {
-    return String(text == null ? '' : text)
-      .replace(/<suggestions>[\s\S]*?<\/suggestions>/gi, '')
-      .trim();
-  }
-
-  // While the answer streams, hold back a protocol block and any tail that
-  // could still become its opening tag, so it never flashes in the transcript.
-  function hideProtocolBlock(text, marker) {
-    const lower = text.toLowerCase();
-    const at = lower.indexOf(marker);
-    if (at >= 0) return text.slice(0, at);
-    const max = Math.min(text.length, marker.length - 1);
-    for (let length = max; length > 0; length -= 1) {
-      if (marker.startsWith(lower.slice(-length))) {
-        return text.slice(0, text.length - length);
-      }
-    }
-    return text;
-  }
-
-  function visibleStreamText(raw) {
-    let text = String(raw == null ? '' : raw);
-    text = hideProtocolBlock(text, SUGGESTIONS_OPEN);
-    text = hideProtocolBlock(text, TOOL_CALL_OPEN);
-    return text;
-  }
-
-  // Tolerant tool-call reader. The model is told to end with
-  // <tool_call>{"server":"…","name":"…","arguments":{…}}</tool_call>, but a
-  // fenced, chatty, or cut-off block should still be understood (or reported
-  // as malformed) without leaking into the transcript.
-  function parseToolCall(text) {
-    const raw = String(text == null ? '' : text);
-    const open = raw.match(/<tool_call>/i);
-    if (!open) return { text: raw, call: null, malformed: '', more: false };
-    const rest = raw.slice(open.index + open[0].length);
-    const close = rest.match(/<\/tool_call>/i);
-    const body = close ? rest.slice(0, close.index) : rest;
-    const after = close ? rest.slice(close.index + close[0].length) : '';
-    const more = /<tool_call>/i.test(after);
-    // A second block is never run (one call per reply keeps confirmation and
-    // results unambiguous); it is removed from the prose and reported.
-    const prose = (raw.slice(0, open.index) + after.replace(/<tool_call>[\s\S]*?(<\/tool_call>|$)/gi, '')).trim();
-    const call = parseToolCallJson(body);
-    return { text: prose, call, malformed: call ? '' : body.trim().slice(0, 2000), more };
-  }
-
-  function parseToolCallJson(body) {
-    let text = String(body == null ? '' : body).trim();
-    if (!text) return null;
-    text = text.replace(/^```[a-z]*\s*/i, '').replace(/```\s*$/, '').trim();
-    const read = (value) => {
-      try {
-        const data = JSON.parse(value);
-        return data && typeof data === 'object' && !Array.isArray(data) ? data : null;
-      } catch (_) {
-        return null;
-      }
-    };
-    let data = read(text);
-    if (!data) {
-      // Prose around the object: try the widest brace pair.
-      const from = text.indexOf('{');
-      const to = text.lastIndexOf('}');
-      if (from >= 0 && to > from) data = read(text.slice(from, to + 1));
-    }
-    if (!data) return null;
-    const server = typeof data.server === 'string' ? data.server.trim() : '';
-    const name = typeof data.name === 'string' ? data.name.trim() : '';
-    if (!server || !name) return null;
-    const rawArgs = data.arguments != null ? data.arguments : data.args;
-    if (rawArgs != null && (typeof rawArgs !== 'object' || Array.isArray(rawArgs))) return null;
-    return { server, name, arguments: rawArgs || {} };
-  }
+  const parseSuggestions = Protocol.parseSuggestions;
+  const stripSuggestionBlocks = Protocol.stripSuggestionBlocks;
+  const visibleStreamText = Protocol.visibleStreamText;
+  const parseToolCall = Protocol.parseToolCall;
 
   function renderSuggestionChips(container, suggestions) {
     const items = (Array.isArray(suggestions) ? suggestions : [])
@@ -1694,23 +1611,13 @@
     }
   }
 
-  // MCP's readOnlyHint annotation is not part of getTools() today, so the
-  // fallback is the name: only clearly read-shaped tools skip the confirmation.
-  // Anything that could write, send, or spend asks first.
-  const TOOL_READ_NAME = /^(get|list|search|read|find|fetch|query|describe|lookup|inspect|status|show|resolve|retrieve|check|count)([_\-. ]|$)/i;
-  const TOOL_WRITE_NAME = /(create|update|delete|remove|write|send|post|put|patch|set|add|insert|edit|move|rename|upload|download|execute|run|invoke|submit|publish|merge|close|open|start|stop|cancel|approve|pay|order|book|drop|clear|reset|install|uninstall)/i;
-
+  // The read-only policy lives in common/actions.js so it is unit-testable.
+  // Server-supplied MCP hints are advisory: write-shaped names and destructive
+  // tools always require the confirmation card.
   function toolIsReadOnly(tool) {
-    if (!tool) return false;
-    if (tool.readOnly === true || tool.readonly === true) return true;
-    const notes = tool.annotations || (tool.inputSchema && tool.inputSchema.annotations);
-    if (notes) {
-      if (notes.readOnlyHint === true || notes.readOnly === true) return true;
-      if (notes.readOnlyHint === false || notes.readOnly === false) return false;
-    }
-    const name = String(tool.name || '');
-    if (!name || TOOL_WRITE_NAME.test(name)) return false;
-    return TOOL_READ_NAME.test(name);
+    const lib = window.SideSavantActions;
+    if (!lib || typeof lib.toolIsReadOnly !== 'function') return false;
+    return Boolean(lib.toolIsReadOnly(tool));
   }
 
   // Server-supplied text is data: it must not be able to fake the protocol
@@ -2122,8 +2029,36 @@
     }
   }
 
+  function clearCopyText(count, noun) {
+    return 'This permanently removes ' + count + ' ' + noun
+      + (count === 1 ? '' : 's') + ' from this browser.';
+  }
+
+  function openHistoryClearConfirm() {
+    if (!(state.history || []).length || !els.historyClearConfirm) return;
+    closePromptsClearConfirm(false);
+    state.historyClearOpen = true;
+    if (els.historyClearCopy) {
+      els.historyClearCopy.textContent = clearCopyText(state.history.length, 'archived conversation');
+    }
+    els.historyClearConfirm.hidden = false;
+    els.historyClear.setAttribute('aria-expanded', 'true');
+    try { (els.historyClearCancel || els.historyClearGo).focus(); } catch (_) { /* noop */ }
+  }
+
+  function closeHistoryClearConfirm(restoreFocus) {
+    if (!state.historyClearOpen) return;
+    state.historyClearOpen = false;
+    if (els.historyClearConfirm) els.historyClearConfirm.hidden = true;
+    if (els.historyClear) els.historyClear.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) {
+      try { els.historyClear.focus(); } catch (_) { /* noop */ }
+    }
+  }
+
   async function clearHistory() {
     if (!(state.history || []).length) return;
+    closeHistoryClearConfirm(false);
     const response = await historyRequest({ type: 'sidesavant:history-clear' });
     if (response && Array.isArray(response.list)) state.history = response.list;
     else state.history = [];
@@ -2135,6 +2070,10 @@
   function renderHistory() {
     els.historyList.textContent = '';
     const list = state.history || [];
+    if (!list.length) closeHistoryClearConfirm(false);
+    else if (state.historyClearOpen && els.historyClearCopy) {
+      els.historyClearCopy.textContent = clearCopyText(list.length, 'archived conversation');
+    }
     els.historyEmpty.hidden = list.length > 0;
     if (els.historyClear) els.historyClear.disabled = list.length === 0;
     for (const record of list) {
@@ -2217,6 +2156,7 @@
     els.historyBtn.setAttribute('aria-expanded', 'true');
     state.historyOpen = true;
     setTimeout(() => {
+      if (state.historyClearOpen) return;
       const first = els.historyList.querySelector('.history-item');
       (first || els.historyClose).focus();
     }, 260);
@@ -2224,6 +2164,7 @@
 
   function closeHistory() {
     if (!state.historyOpen) return;
+    closeHistoryClearConfirm(false);
     state.historyOpen = false;
     clearTimeout(historyBackdropTimer);
     els.historySheet.classList.remove('open');
@@ -2316,8 +2257,31 @@
     toast('Prompt removed.');
   }
 
+  function openPromptsClearConfirm() {
+    if (!(state.prompts || []).length || !els.promptsClearConfirm) return;
+    closeHistoryClearConfirm(false);
+    state.promptsClearOpen = true;
+    if (els.promptsClearCopy) {
+      els.promptsClearCopy.textContent = clearCopyText(state.prompts.length, 'saved prompt');
+    }
+    els.promptsClearConfirm.hidden = false;
+    els.promptsClear.setAttribute('aria-expanded', 'true');
+    try { (els.promptsClearCancel || els.promptsClearGo).focus(); } catch (_) { /* noop */ }
+  }
+
+  function closePromptsClearConfirm(restoreFocus) {
+    if (!state.promptsClearOpen) return;
+    state.promptsClearOpen = false;
+    if (els.promptsClearConfirm) els.promptsClearConfirm.hidden = true;
+    if (els.promptsClear) els.promptsClear.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) {
+      try { els.promptsClear.focus(); } catch (_) { /* noop */ }
+    }
+  }
+
   async function clearPrompts() {
     if (!(state.prompts || []).length) return;
+    closePromptsClearConfirm(false);
     if (!(await storageSet('local', PROMPTS_KEY, []))) {
       toast('Could not clear the prompts.');
       return;
@@ -2330,20 +2294,21 @@
 
   function usePrompt(prompt) {
     if (!prompt) return;
-    els.input.value = prompt.text;
-    autosize();
-    updateSendState();
-    void saveDraft();
+    if (appendToComposer(prompt.text)) toast('Added to your draft.');
     closePrompts(false);
     try {
       els.input.focus();
-      els.input.setSelectionRange(prompt.text.length, prompt.text.length);
+      els.input.setSelectionRange(els.input.value.length, els.input.value.length);
     } catch (_) { /* noop */ }
   }
 
   function renderPrompts() {
     els.promptsList.textContent = '';
     const list = state.prompts || [];
+    if (!list.length) closePromptsClearConfirm(false);
+    else if (state.promptsClearOpen && els.promptsClearCopy) {
+      els.promptsClearCopy.textContent = clearCopyText(list.length, 'saved prompt');
+    }
     els.promptsEmpty.hidden = list.length > 0;
     if (els.promptsClear) els.promptsClear.disabled = list.length === 0;
     for (const prompt of list) {
@@ -2395,7 +2360,7 @@
     if (!state.promptsOpen) return;
     renderPrompts();
     setTimeout(() => {
-      if (!state.promptsOpen) return;
+      if (!state.promptsOpen || state.promptsClearOpen) return;
       const first = els.promptsList.querySelector('.prompt-item');
       (first || els.promptsClose).focus();
     }, 260);
@@ -2403,6 +2368,7 @@
 
   function closePrompts(restoreFocusToButton = true) {
     if (!state.promptsOpen) return;
+    closePromptsClearConfirm(false);
     state.promptsOpen = false;
     clearTimeout(promptsBackdropTimer);
     els.promptsSheet.classList.remove('open');
@@ -2445,6 +2411,7 @@
     try {
       await settleStream();
       await saveHistory();
+      await clearComposerDraft();
       const previousDomain = state.page && state.page.meta && state.page.meta.domain;
       state.conversationId = record.id;
       state.messages = (record.messages || []).map((message) => ({ ...message, at: message.at || Date.now() }));
@@ -2487,16 +2454,10 @@
       state.excludePage = false;
       state.contextAt = 0;
       state.autoUndoShown = false;
-      state.attachments = [];
       els.messages.textContent = '';
       state.actionCard = null;
       state.stick = true;
-      els.input.value = '';
-      autosize();
-      renderAttachments();
-      await persistAttachments();
-      await saveDraft();
-      updateSendState();
+      await clearComposerDraft();
       maybeShowEmpty();
       closeHistory();
       renderPage();
@@ -2899,9 +2860,15 @@
       toast('Finish or stop the page task first.');
       return;
     }
-    const text = String(rawText || '').trim();
-    const files = state.attachments.slice();
     const draftAtStart = els.input.value;
+    const originConversationId = state.conversationId;
+    // Only a send that explicitly came from the composer may consume the draft
+    // and its attachment tray. Quick actions and suggested replies send their
+    // own text and must leave what the user was typing untouched, even when the
+    // suggested text happens to equal the draft.
+    const fromComposer = options.fromComposer === true;
+    const text = String(rawText || '').trim();
+    const files = fromComposer ? state.attachments.slice() : [];
     if (!text && !files.length) return;
     // A plain "add <url> to the stack" is a Stack command, not a question:
     // handle it here and confirm in the conversation instead of asking the
@@ -2910,7 +2877,7 @@
     if (commandUrls) {
       state.sending = true;
       try {
-        await runStackCommand(text, commandUrls);
+        await runStackCommand(text, commandUrls, fromComposer, originConversationId);
       } finally {
         state.sending = false;
       }
@@ -2926,10 +2893,11 @@
         state.detecting = false;
         updateSendState();
       }
+      if (state.conversationId !== originConversationId) return;
       if (acts) {
         const started = await window.SideSavantAgent.start(text);
         if (!started) return;
-        if (els.input.value.trim() === text) {
+        if (fromComposer && els.input.value.trim() === text) {
           els.input.value = '';
           autosize();
           updateSendState();
@@ -2941,18 +2909,22 @@
     state.sending = true;
     try {
       if (!(await ensureKey())) return;
+      if (state.conversationId !== originConversationId) return;
 
       // An excluded page is not fetched for the send at all, so a slow or
       // unresponsive page cannot delay the reply or produce an error.
       if (!state.excludePage) {
         const page = await ensureContext();
+        if (state.conversationId !== originConversationId) return;
         addContextMessage(page);
       }
       syncStackMessage();
 
-      state.attachments = state.attachments.filter((item) => !files.includes(item));
-      renderAttachments();
-      void persistAttachments();
+      if (fromComposer) {
+        state.attachments = state.attachments.filter((item) => !files.includes(item));
+        renderAttachments();
+        void persistAttachments();
+      }
 
       const display = options.display || text || 'Attached files';
       const userMessage = {
@@ -2966,7 +2938,7 @@
       state.messages.push(userMessage);
       hideEmpty();
       appendUserBubble(display, userMessage.files);
-      if (els.input.value === draftAtStart) {
+      if (fromComposer && els.input.value === draftAtStart) {
         els.input.value = '';
         autosize();
       }
@@ -3111,9 +3083,11 @@
       } else {
         if (full.trim() && stream) {
           const settled = stream.finish(full);
-          const message = { role: 'assistant', text: settled.text, at: Date.now() };
-          if (settled.suggestions.length) message.suggestions = settled.suggestions;
-          state.messages.push(message);
+          if (state.conversationId === convoId) {
+            const message = { role: 'assistant', text: settled.text, at: Date.now() };
+            if (settled.suggestions.length) message.suggestions = settled.suggestions;
+            state.messages.push(message);
+          }
         } else if (stream) {
           stream.remove();
         }
@@ -3338,10 +3312,7 @@
       toast('Select some text on the page first.');
       return;
     }
-    els.input.value = 'About this selection:\n\n“' + selection + '”\n\n';
-    autosize();
-    updateSendState();
-    els.input.focus();
+    if (appendToComposer('About this selection:\n\n“' + selection + '”\n\n')) toast('Added to your draft.');
   }
 
   // ── Composer helpers ────────────────────────────────────────────────────
@@ -3379,37 +3350,57 @@
     return Boolean(els.input.value.trim() || state.attachments.length);
   }
 
+  // Programmatic fills must never destroy a draft already in the composer:
+  // append with a blank line, update UI state, and persist immediately.
+  // Returns true only when it appended to an existing draft (so callers can
+  // say so), not whether a write happened.
+  function appendToComposer(text) {
+    const addition = String(text == null ? '' : text);
+    if (!addition) return false;
+    const existing = els.input.value.replace(/\s*$/, '');
+    els.input.value = existing ? existing + '\n\n' + addition : addition;
+    autosize();
+    updateSendState();
+    void saveDraft();
+    els.input.focus();
+    try { els.input.setSelectionRange(els.input.value.length, els.input.value.length); } catch (_) { /* noop */ }
+    return existing.length > 0;
+  }
+
+  async function clearComposerDraft() {
+    clearTimeout(state.draftTimer);
+    state.draftTimer = null;
+    cancelSnapSuggestions();
+    state.attachments = [];
+    els.input.value = '';
+    autosize();
+    renderAttachments();
+    await persistAttachments();
+    await saveDraft();
+    updateSendState();
+  }
+
   // The selection picker or the legal-page automation can hand the panel a
   // prompt. Auto-submit when the panel is idle and the composer is empty;
   // otherwise keep the user's work and put the prompt somewhere safe.
   function handleAutoPrompt(prompt) {
     if (!prompt || !prompt.text) return;
+    const appendPrompt = () => {
+      if (els.input.value.includes(prompt.text)) return;
+      appendToComposer(prompt.text);
+    };
     if (window.SideSavantAgent && window.SideSavantAgent.isActive()) {
-      const existing = els.input.value.replace(/\s*$/, '');
-      if (!existing) els.input.value = prompt.text;
-      else if (!existing.includes(prompt.text)) els.input.value = existing + '\n\n' + prompt.text;
-      autosize();
-      updateSendState();
-      els.input.focus();
+      appendPrompt();
       toast('A page task is active; the prompt is in the composer.');
       return;
     }
     if (state.busy || state.sending) {
-      const existing = els.input.value.replace(/\s*$/, '');
-      if (!existing) els.input.value = prompt.text;
-      else if (!existing.includes(prompt.text)) els.input.value = existing + '\n\n' + prompt.text;
-      autosize();
-      updateSendState();
-      els.input.focus();
+      appendPrompt();
       toast('SideSavant is busy; the prompt is in the composer.');
       return;
     }
     if (composerHasWork()) {
-      const existing = els.input.value.replace(/\s*$/, '');
-      els.input.value = (existing ? existing + '\n\n' : '') + prompt.text;
-      autosize();
-      updateSendState();
-      els.input.focus();
+      appendPrompt();
       toast('Added to your draft.');
       return;
     }
@@ -4115,9 +4106,9 @@
     return urls.map((url) => url.replace(/[.,;:!?)]+$/, ''));
   }
 
-  async function runStackCommand(text, urls) {
+  async function runStackCommand(text, urls, fromComposer, originConversationId) {
     hideEmpty();
-    if (els.input.value.trim() === text) {
+    if (fromComposer && els.input.value.trim() === text) {
       els.input.value = '';
       autosize();
       updateSendState();
@@ -4130,6 +4121,9 @@
       if (result.ok) added.push(result);
       else failed.push({ url, error: result.error || 'Could not add it.' });
     }
+    // The links still join the Stack, but an abandoned conversation does not
+    // get a notice for them.
+    if (originConversationId != null && state.conversationId !== originConversationId) return;
     const lines = [];
     if (added.length) {
       lines.push('Added ' + added.length + ' source' + (added.length === 1 ? '' : 's') + ' to the Stack: '
@@ -4418,6 +4412,9 @@
   // One probe result repaints one row, not the whole list: with a hundred tabs
   // a full re-render per result is the difference between instant and janky.
   function updateTabRow(tab) {
+    // A probe that belongs to a list the user has since refreshed must not
+    // paint its stale row into the new list.
+    if (!state.stackTabs.includes(tab)) return;
     if (!state.stackRows || !state.stackRows[tab.tabId]) {
       renderStackTabs();
       return;
@@ -4425,11 +4422,18 @@
     paintTabRow(tab);
   }
 
+  let stackRefreshSeq = 0;
+  let stackListStale = false;
+
   async function refreshTabList(force) {
+    const seq = ++stackRefreshSeq;
+    stackListStale = false;
     state.stackTabs = [];
+    state.stackTabsAt = 0;
     renderStackTabs();
     els.stackNote.textContent = 'Looking for open tabs…';
     const response = await runtimeSend({ type: 'sidesavant:tabs-list' }, CONTEXT_WAIT_MS);
+    if (seq !== stackRefreshSeq) return;
     const list = response && Array.isArray(response.tabs) ? response.tabs : [];
     const own = ownTabId();
     state.stackTabs = list
@@ -4464,7 +4468,8 @@
     const stale = [];
     for (const tab of state.stackTabs) {
       const cached = state.stackTabCache[tab.tabId];
-      const unchanged = cached && cached.at && (!url || !cached.url || cached.url === url);
+      const cachedFresh = cached && cached.at && (Date.now() - cached.at < STACK_TABS_TTL);
+      const unchanged = cachedFresh && (!url || !cached.url || cached.url === url);
       if (!force && unchanged) {
         tab.available = cached.available;
         tab.error = cached.error || '';
@@ -4478,15 +4483,17 @@
     // results fill in row by row. Nothing here blocks the picker.
     if (stale.length) {
       els.stackNote.textContent = 'Checking ' + stale.length + ' tab' + (stale.length === 1 ? '' : 's') + ' in the background…';
-      void probeInBackground(stale);
+      void probeInBackground(stale, seq);
     } else {
+      if (!stackListStale) state.stackTabsAt = Date.now();
       afterProbe();
     }
   }
 
-  async function probeInBackground(stale) {
+  async function probeInBackground(stale, seq) {
     await mapLimit(stale, 4, (tab) => probeTab(tab, 1));
-    state.stackTabsAt = Date.now();
+    if (seq !== stackRefreshSeq) return;
+    if (!stackListStale) state.stackTabsAt = Date.now();
     afterProbe();
   }
 
@@ -4660,7 +4667,14 @@
           tab.title = reply.meta.title || tab.title;
           tab.url = reply.meta.url || tab.url;
           tab.domain = reply.meta.domain || tab.domain;
-          state.stackTabCache[tab.tabId] = { title: tab.title, url: tab.url, domain: tab.domain };
+          state.stackTabCache[tab.tabId] = {
+            title: tab.title,
+            url: tab.url,
+            domain: tab.domain,
+            available: true,
+            error: '',
+            at: Date.now(),
+          };
           renderStackTabs();
           return;
         }
@@ -4961,7 +4975,10 @@
     els.stackFilter.value = '';
     // Opening the picker again inside the TTL re-renders the cached rows; the
     // refresh icon (or an expired cache) is what actually touches the tabs.
-    if (state.stackTabs.length) {
+    const fresh = state.stackTabs.length
+      && state.stackTabsAt
+      && Date.now() - state.stackTabsAt < STACK_TABS_TTL;
+    if (fresh) {
       renderStackTabs();
       const failedTabs = state.stackTabs.filter((tab) => tab.available === false);
       if (failedTabs.length) showGrantNote(failedTabs);
@@ -6050,7 +6067,7 @@
 
   els.composer.addEventListener('submit', (event) => {
     event.preventDefault();
-    void send(els.input.value, { allowAgent: true });
+    void send(els.input.value, { allowAgent: true, fromComposer: true });
   });
 
   els.input.addEventListener('input', () => {
@@ -6063,7 +6080,7 @@
   els.input.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
-      if (!state.busy) void send(els.input.value, { allowAgent: true });
+      if (!state.busy) void send(els.input.value, { allowAgent: true, fromComposer: true });
     }
   });
 
@@ -6141,9 +6158,25 @@
   els.promptsBtn.addEventListener('click', openPrompts);
   els.promptsClose.addEventListener('click', () => closePrompts());
   els.promptsBackdrop.addEventListener('click', () => closePrompts());
-  if (els.promptsClear) els.promptsClear.addEventListener('click', () => { void clearPrompts(); });
+  if (els.promptsClear) els.promptsClear.addEventListener('click', () => {
+    if (state.promptsClearOpen) closePromptsClearConfirm(true);
+    else openPromptsClearConfirm();
+  });
+  if (els.promptsClearCancel) els.promptsClearCancel.addEventListener('click', () => closePromptsClearConfirm(true));
+  if (els.promptsClearGo) els.promptsClearGo.addEventListener('click', () => {
+    closePromptsClearConfirm(false);
+    void clearPrompts();
+  });
   els.newChat.addEventListener('click', () => { void newChat(); });
-  if (els.historyClear) els.historyClear.addEventListener('click', () => { void clearHistory(); });
+  if (els.historyClear) els.historyClear.addEventListener('click', () => {
+    if (state.historyClearOpen) closeHistoryClearConfirm(true);
+    else openHistoryClearConfirm();
+  });
+  if (els.historyClearCancel) els.historyClearCancel.addEventListener('click', () => closeHistoryClearConfirm(true));
+  if (els.historyClearGo) els.historyClearGo.addEventListener('click', () => {
+    closeHistoryClearConfirm(false);
+    void clearHistory();
+  });
   if (els.newChatTop) els.newChatTop.addEventListener('click', () => { void newChat(); });
 
   els.revealKey.addEventListener('click', () => {
@@ -6235,10 +6268,7 @@
   els.suggestions.addEventListener('click', (event) => {
     const suggestion = event.target.closest('.suggestion');
     if (!suggestion) return;
-    els.input.value = suggestion.dataset.prompt || '';
-    autosize();
-    updateSendState();
-    els.input.focus();
+    if (appendToComposer(suggestion.dataset.prompt || '')) toast('Added to your draft.');
   });
 
   // ── Stack, harvest, and meter wiring ───────────────────────────────────
@@ -6265,7 +6295,17 @@
       delete state.stackTabCache[tabId];
       if (state.stackOpen) renderStackTabs();
     });
-    chrome.tabs.onCreated.addListener(() => { state.stackTabsAt = 0; });
+    chrome.tabs.onCreated.addListener(() => {
+      stackListStale = true;
+      state.stackTabsAt = 0;
+    });
+    chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+      if (!changeInfo || (!changeInfo.url && !changeInfo.title)) return;
+      if (ownTabId() != null && tabId === ownTabId()) return;
+      if (changeInfo.url) delete state.stackTabCache[tabId];
+      stackListStale = true;
+      state.stackTabsAt = 0;
+    });
   } catch (_) {
     /* tabs events unavailable */
   }
@@ -6303,7 +6343,7 @@
   }
   els.stackFilter.addEventListener('input', renderStackTabs);
   els.stackSelectAll.addEventListener('click', () => {
-    const visible = filteredTabs().filter((tab) => tab.available === true);
+    const visible = filteredTabs().filter((tab) => tab.available !== false);
     const all = visible.length > 0 && visible.every((tab) => tab.checked);
     for (const tab of visible) tab.checked = !all;
     renderStackTabs();
@@ -6371,6 +6411,12 @@
     } else if (state.clearOpen) {
       event.preventDefault();
       closeClearConfirm(true);
+    } else if (state.historyClearOpen) {
+      event.preventDefault();
+      closeHistoryClearConfirm(true);
+    } else if (state.promptsClearOpen) {
+      event.preventDefault();
+      closePromptsClearConfirm(true);
     } else if (state.settingsOpen) {
       event.preventDefault();
       closeSettings();
@@ -6510,6 +6556,13 @@
     if (!key) showNotice('Add your SubQ API key to start.', 'Add key', () => openSettings(true));
     autosize();
     if (window.SideSavantAgent) await window.SideSavantAgent.restore();
+    // restore() can auto-resume a recent task; do not keep it running if the
+    // tab became hidden while the panel was booting.
+    if (document.hidden && window.SideSavantAgent
+      && typeof window.SideSavantAgent.isRunning === 'function'
+      && window.SideSavantAgent.isRunning()) {
+      window.SideSavantAgent.pause();
+    }
     await ensureContext();
     // A harvest runs in its own tab and survives this panel's navigation, so
     // a remounted panel finds the live run in storage instead of asking the
@@ -6519,6 +6572,16 @@
   }
 
   configureAgent();
+  // Switching tabs must pause an agent that is mid-task, not let it keep
+  // clicking and typing in a page the user has left. The panel's own hide path
+  // already pauses through host:hidden; this covers background tabs.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return;
+    if (window.SideSavantAgent && typeof window.SideSavantAgent.isRunning === 'function'
+      && window.SideSavantAgent.isRunning()) {
+      window.SideSavantAgent.pause();
+    }
+  });
   // Start from the stored size before the first render of the panel content;
   // panel.html already carries data-text-size="m" for the initial paint.
   void loadTextSize();

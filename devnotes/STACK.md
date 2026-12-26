@@ -41,9 +41,11 @@ them.
 | `panel/panel.html` / `panel.css` | interface | DOM ids below, styles |
 | `panel/panel.js` | interface | wiring, meter, tray, picker, assembly |
 
-Loaded by `panel.html` before `panel.js`, in this order: `common/context.js`,
-`common/crawl.js`, `panel/store.js`, `panel/pdf.js`. The content script loads
-`common/context.js` and `common/crawl.js` after `common/actions.js`.
+Loaded by `panel.html` before `panel.js`: `common/prefs.js`, `common/ads.js`,
+`common/actions.js`, `common/protocol.js`, `common/context.js`,
+`common/crawl.js`, `panel/store.js`, `panel/pdf.js`, and `panel/mcp.js`. The
+content script loads `common/prefs.js`, `common/ads.js`, `common/actions.js`,
+`common/context.js`, and `common/crawl.js` before `content/content.js`.
 
 ## Data shapes
 
@@ -132,7 +134,7 @@ stats = { chars, words, blocks, kept, dropped, truncated, reason, elapsedMs }
 - Time-box the walk at ~2 s (`performance.now()`), return partial text with `reason: 'time'`.
 - `truncated` is true when blocks were dropped, the joined text was cut to the cap, or the walk hit its time/element box; `reason` names it (`budget`, `time`, `elements`, or empty).
 
-The extraction is cached per URL and limit. Any DOM mutation outside SideSavant's own hosts bumps an epoch and forces a fresh walk (hiding or undoing ads drops the cache explicitly), so a send right after a page change never gets the previous text back.
+The extraction is cached per URL and limit. Any DOM mutation outside SideSavant's own hosts bumps an epoch and forces a fresh walk (hiding or undoing ads drops the cache explicitly), so a send right after a page change never gets the previous text back. The observer watches `childList`, `characterData`, and the display/extraction-affecting attributes `style`, `class`, `hidden`, `aria-hidden`, `open`, `alt`, and `role`; the panel, picker, and agent highlight hosts are ignored.
 
 ## Allocation (`SideSavantContext.allocate(budget, sources)`)
 
@@ -251,11 +253,15 @@ Picker polish, verified in Chrome:
 
 Picker responsiveness, verified in Chrome:
 
-- The tab list is cached for five minutes (`STACK_TABS_TTL`) with each tab's
-  probe result, so reopening the picker re-renders instead of touching every
-  tab. The refresh icon (`#stack-refresh`) forces a full re-probe.
-- `chrome.tabs.onRemoved` drops a tab from the cache and `onCreated` marks the
-  list stale.
+- The tab list and each tab's probe result are cached for five minutes
+  (`STACK_TABS_TTL`), so reopening the picker re-renders instead of touching
+  every tab. The refresh icon (`#stack-refresh`) forces a full re-probe.
+- `chrome.tabs.onRemoved` drops a tab from the cache; `onCreated` and
+  `onUpdated` (URL or title changes) mark the list stale, so the next open
+  re-queries tabs and re-probes changed ones. A refresh that is superseded by
+  a newer one cannot mark the newer list fresh (`stackRefreshSeq`).
+- Select all includes tabs whose background probe is still in flight, matching
+  the rows (only `available === false` is disabled).
 - Host access also un-redacts `url`/`title` in `chrome.tabs.query`, so the
   background now passes those through and real names appear even for tabs the
   content script cannot reach.

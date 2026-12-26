@@ -4,6 +4,34 @@ All notable changes to SideSavant are recorded here. The extension version
 lives in `extension/manifest.json`, and the download package is rebuilt with
 `python3 scripts/build.py`.
 
+## 0.2.1 - hardening and polish
+
+### Stack and panel
+
+- The Stack picker refreshes its tab list after a five-minute TTL and when tabs are created, updated, or closed; Select all works while rows are still being checked.
+- Quick actions and suggested replies no longer clear the composer draft or attachment tray. Selection prompts, saved prompts, and suggestions append to an existing draft, and recalling a conversation clears the previous draft and attachments.
+- Clearing History and Saved Prompts asks for confirmation. The History sheet footer stays inside the viewport.
+- The extraction cache invalidates on style, class, hidden, aria-hidden, open, alt, and role changes.
+- Page digests exclude textarea, select/option, contenteditable, SVG, and canvas text, and tag checks are case-insensitive.
+- Suggestion and tool-call markers inside Markdown code fences are inert.
+
+### MCP and browser-use
+
+- The MCP transport sends `MCP-Protocol-Version` after initialization, resets it on re-initialization, and includes it on session DELETE.
+- MCP tool names are tokenized and checked against a conservative write-verb list. A server's `readOnlyHint` can never whitelist a write-shaped or destructive tool, and explicit `readOnly: false` is preserved.
+- The browser-use agent asks for and uses a fresh risk verdict on its retry pass; unknown or out-of-range risk fails closed.
+- Switching tabs pauses a running browser-use task, and boot-time auto-resume respects a hidden tab.
+- Planner-supplied typed values keep newlines, tabs, and spacing. Native checkbox and radio clicks report `changed: true`.
+- Staged typed values and harvest watermarks are pruned on tab close and worker boot.
+
+### Harvest
+
+- Stopping or closing a harvest no longer deletes its catalog record in a double-close race, and the panel keeps the pages it has not yet reconciled.
+
+### Site
+
+- Wrapped Markdown bullets on the changelog page render as one list item, and the public download package is refreshed to this build.
+
 ## 0.2.0 - the Stack, MCP and a larger panel
 
 ### The Stack

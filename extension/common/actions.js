@@ -21,11 +21,100 @@
 
   const SENSITIVE_RE = /password|passcode|one.?time|\botp\b|verification code|card|cc-|cvc|cvv|ssn|social security|routing|iban|account number|api.?key|secret|token/i;
 
+  // MCP tool names are classified conservatively before a call may skip the
+  // confirmation card. A remote server's readOnlyHint is advisory and can
+  // never override a write-shaped name or a destructive annotation.
+  const TOOL_READ_WORDS = new Set([
+    'get', 'list', 'search', 'read', 'find', 'fetch', 'query', 'describe',
+    'lookup', 'inspect', 'status', 'show', 'resolve', 'retrieve', 'check',
+    'count', 'view', 'display', 'browse', 'enumerate', 'ping',
+  ]);
+  const TOOL_WRITE_WORDS = new Set([
+    'create', 'update', 'delete', 'remove', 'write', 'send', 'post', 'put',
+    'patch', 'set', 'add', 'insert', 'edit', 'move', 'rename', 'upload',
+    'download', 'execute', 'run', 'invoke', 'submit', 'publish', 'merge',
+    'close', 'open', 'start', 'stop', 'cancel', 'approve', 'reject', 'accept',
+    'pay', 'order', 'book', 'drop', 'clear', 'reset', 'install', 'uninstall',
+    'replace', 'modify', 'alter', 'change', 'append', 'prepend', 'save',
+    'apply', 'enable', 'disable', 'lock', 'unlock', 'activate', 'deactivate',
+    'archive', 'restore', 'sync', 'import', 'export', 'deploy', 'schedule',
+    'assign', 'tag', 'label', 'destroy', 'kill', 'terminate', 'wipe', 'purge',
+    'revoke', 'grant', 'share', 'invite', 'buy', 'purchase', 'charge',
+    'refund', 'transfer', 'deposit', 'withdraw', 'sell', 'bid', 'trade',
+    'checkout', 'subscribe', 'donate', 'redeem', 'email', 'message', 'reply',
+    'notify', 'comment', 'copy', 'paste', 'clone', 'fork', 'commit', 'push',
+    'trigger', 'generate', 'overwrite', 'override', 'truncate', 'mutate',
+    'upsert', 'exec', 'persist', 'increment', 'decrement', 'dispatch',
+    'enqueue', 'dequeue', 'register', 'unregister', 'deregister', 'migrate',
+    'seed', 'flush', 'rotate', 'payment', 'authorize', 'deauthorize',
+  ]);
+
+  // Split snake_case, kebab-case, dotted and camelCase tool names into words,
+  // so "list_messages" is not mistaken for a messaging verb while
+  // "search_and_replace" still exposes its write verb.
+  function toolNameTokens(value) {
+    return String(value || '')
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean);
+  }
+
+  // Exact words plus common inflections and compound suffixes (overwrite,
+  // deleted, updates, running), without letting a short root like "set"
+  // match an unrelated noun like "settings".
+  function toolTokenIsWrite(token) {
+    if (!token) return false;
+    if (TOOL_WRITE_WORDS.has(token)) return true;
+    for (const word of TOOL_WRITE_WORDS) {
+      if (word.length >= 3 && token.length > word.length && token.endsWith(word)) return true;
+    }
+    const bases = [];
+    if (token.endsWith('ies')) bases.push(token.slice(0, -3) + 'y');
+    if (token.endsWith('es')) bases.push(token.slice(0, -2));
+    if (token.endsWith('s')) bases.push(token.slice(0, -1));
+    if (token.endsWith('ied')) bases.push(token.slice(0, -3) + 'y');
+    if (token.endsWith('ed')) {
+      const stem = token.slice(0, -2);
+      bases.push(stem, token.slice(0, -1));
+      if (/([b-df-hj-np-tv-z])\1$/.test(stem)) bases.push(stem.slice(0, -1));
+    }
+    if (token.endsWith('ing')) {
+      const stem = token.slice(0, -3);
+      bases.push(stem, stem + 'e');
+      if (/([b-df-hj-np-tv-z])\1$/.test(stem)) bases.push(stem.slice(0, -1));
+    }
+    return bases.some((base) => TOOL_WRITE_WORDS.has(base));
+  }
+
+  // Normalize a Snap risk answer. Unknown risk fails closed: the agent asks
+  // for confirmation rather than assuming an unassessed action is safe.
+  function normalizeRisk(value) {
+    const risk = typeof value === 'boolean' ? (value ? 1 : 0) : value;
+    const riskKnown = typeof risk === 'number' && Number.isFinite(risk) && risk >= 0 && risk <= 1;
+    return {
+      risk: riskKnown ? risk : null,
+      riskKnown,
+      risky: !riskKnown || risk >= 0.5,
+    };
+  }
+
   function clean(value, max = 240) {
     return String(value == null ? '' : value)
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()
+      .slice(0, max);
+  }
+
+  // Values that are typed into a page (or matched against an option label)
+  // keep newlines, tabs, and internal spacing. Only control/bidi characters
+  // are neutralized and the length is capped.
+  function cleanValue(value, max = 4000) {
+    return String(value == null ? '' : value)
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e]/g, ' ')
       .slice(0, max);
   }
 
@@ -120,7 +209,7 @@
       kind,
       intent: clean(raw.intent, 180) || kind,
       target: clean(raw.target, 220),
-      value: clean(raw.value, 4000),
+      value: cleanValue(raw.value, 4000),
       url: clean(raw.url, 500),
       question: clean(raw.question, 240),
       reason: clean(raw.reason, 240),
@@ -158,6 +247,26 @@
 
   function isRiskyText(...values) {
     return RISKY_RE.test(values.filter(Boolean).join(' '));
+  }
+
+  // True only when a tool is unambiguously read-only. Write-shaped names and
+  // the destructive hint always require confirmation; readOnly annotations
+  // may only whitelist otherwise neutral names such as "weather_forecast".
+  function toolIsReadOnly(tool) {
+    if (!tool || typeof tool !== 'object') return false;
+    const tokens = toolNameTokens(tool.name);
+    if (!tokens.length) return false;
+    if (tokens.some(toolTokenIsWrite)) return false;
+    if (tool.destructive === true || tool.destructiveHint === true) return false;
+    const notes = tool.annotations || (tool.inputSchema && tool.inputSchema.annotations);
+    if (notes) {
+      if (notes.destructiveHint === true || notes.destructive === true) return false;
+      if (notes.readOnlyHint === false || notes.readOnly === false) return false;
+    }
+    if (tool.readOnly === false || tool.readonly === false) return false;
+    if (tool.readOnly === true || tool.readonly === true) return true;
+    if (notes && (notes.readOnlyHint === true || notes.readOnly === true)) return true;
+    return TOOL_READ_WORDS.has(tokens[0]);
   }
 
   function elementLine(element) {
@@ -237,12 +346,15 @@
     KINDS,
     ELEMENT_KINDS,
     clean,
+    cleanValue,
     jsonQuote,
     shortUrl,
     firstJsonObject,
     parsePlan,
     validatePlan,
     isRiskyText,
+    normalizeRisk,
+    toolIsReadOnly,
     safeHttpUrl,
     sensitiveField,
     elementLine,

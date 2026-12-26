@@ -26,7 +26,7 @@ that was scored, and refused if that node changed.
 
 - `snapshotId` - `a1`, `a2`, … one per scan; actions are refused against an old id.
 - `meta` - URL, title, hostname, h1.
-- `digest` - up to 1,600 characters of visible page text for planning.
+- `digest` - up to 4,000 characters from `pageDigest()`; the planner prompt uses the first 1,600. It skips script/style/SVG/canvas, textarea, select/option, and contenteditable regions so field contents never reach the planner.
 - `elements` - up to 120 descriptors, in-viewport and in-dialog first.
 - `truncated`.
 
@@ -82,12 +82,15 @@ risk question. It accepts a pick only when:
 - the winner leads the runner-up by at least 0.08.
 
 If no pick clears that bar, it runs one sharper second pass over the six
-highest-probability options and accepts a `choice` with confidence >= 0.5.
-Only then does it return "could not identify".
+highest-probability options, asks the risk question again for that pass, and
+accepts a `choice` with confidence >= 0.5. Only then does it return "could not
+identify".
 
 The risk gate ORs with a local keyword classifier
-(`place order`, `pay`, `delete`, `send`, …). A risky pick opens a confirmation
-card; the card can re-select on the current snapshot before acting.
+(`place order`, `pay`, `delete`, `send`, …). Each pass uses its own risk
+verdict, and an unknown verdict fails closed (treated as risky). A risky pick
+opens a confirmation card; the card can re-select on the current snapshot
+before acting.
 
 ## Execution
 
@@ -96,9 +99,10 @@ and `scroll`. Before touching the node it checks the snapshot id, connection,
 visibility, and fingerprint. It highlights the target (closed-shadow ring plus
 label) and scrolls it into view.
 
-- `click` - native `click()`, then a 420 ms mutation window; a pointer sequence
-  is tried only if nothing changed. `target="_blank"` links are refused so the
-  task stays in its tab.
+- `click` - native `click()`, then a 420 ms mutation window. A native checkbox
+  or radio `checked` transition also counts as a change. A pointer sequence is
+  tried only if nothing changed. `target="_blank"` links are refused so the task
+  stays in its tab.
 - `type` - native value setter plus `input`/`change` (React-friendly);
   contenteditable uses `insertText`. Password/card fields require the panel to
   mark the action sensitive-allowed.
@@ -146,7 +150,8 @@ Key points:
   later step. This is what lets a multi-page fact-finding task stop revisiting
   the same page.
 - **Cleanup:** done/failed/discarded tasks remove the key; tab close removes it
-  in `background.js`.
+  in `background.js`. Switching away from the tab pauses a running or navigating
+  task through `visibilitychange` in `panel.js`, just like closing the panel.
 
 ## Progressive details and memory
 
@@ -181,7 +186,7 @@ navigation.
 | Key | Area | Contents |
 | --- | --- | --- |
 | `sidesavant:task:<tabId>` | local | live task record: goal, step summaries, origin+path URLs, no action values and no snapshots |
-| `sidesavant:actvalue:<ref>` | local | a typed value in transit from panel to executor; deleted on read, 60 s expiry |
+| `sidesavant:actvalue:<ref>` | local | a typed value in transit from panel to executor; deleted on read, rejected after 60 s on read/restore, and pruned by background boot/tab-close sweeps |
 | existing chat/history keys | local/session | the final `Act: …` turn is recorded like any other conversation |
 
 An older build stored question answers in `sidesavant:profile`; the panel

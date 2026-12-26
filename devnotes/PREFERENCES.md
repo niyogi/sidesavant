@@ -61,7 +61,7 @@ The panel is not the API caller for this path: content scripts are CORS-bound to
 
 ## Selection picker
 
-`content/content.js` keeps a second closed-shadow host. On `selectionchange` (and `mouseup`) it positions a 27 px S chip at the end of the selection; hover expands it to "Explain this". It hides for selections in inputs or contenteditable regions, on scroll, on an outside mousedown, and on Escape.
+`content/content.js` keeps a second closed-shadow host. On `selectionchange` (and `mouseup`) it positions a 27 px S chip at the end of the selection; hover expands it to "Explain this". It hides for selections in inputs or contenteditable regions, on scroll, on an outside mousedown, and on Escape. Alt/Option+E is the keyboard equivalent and also ignores editable targets and composition.
 
 Clicking it clears the selection, opens the panel, and queues `explain this:` plus up to 20,000 characters of the selection. The panel adds the current page context and auto-submits when idle and the composer is empty; when busy or holding a draft it appends the prompt to the composer instead and says so.
 
@@ -73,9 +73,9 @@ Conversations are archived in `chrome.storage.local` under `sidesavant:history`:
 - only visible turns are stored (last 40 per record): no page context, no attachment payloads
 - 30 records maximum and roughly 3 MB total, oldest dropped first
 - the per-tab session record carries the same `id`, so recall survives navigation
-- the history sheet (clock icon, top right) lists records and loads one into the panel; the next message continues it. **New chat** starts a fresh id.
+- the history sheet (clock icon, top right) lists records and loads one into the panel; the next message continues it. **New chat** starts a fresh id. **Clear history** and **Clear all** (saved prompts) ask for inline confirmation before deleting.
 
-On recall, hidden context is deliberately dropped and `lastContextKey` reset, so the next send rebuilds context for the current page.
+On recall, hidden context is deliberately dropped and `lastContextKey` reset, so the next send rebuilds context for the current page. Recall also clears the composer draft and the tab-level attachment tray so state from the conversation being left never crosses into the recalled one.
 
 ## Uninstall page
 
