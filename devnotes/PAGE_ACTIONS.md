@@ -59,9 +59,9 @@ The selection is read at request time, so it reflects whatever is selected when 
 ### How the panel uses the context
 
 - On boot, the panel requests `page:context` itself (`ensureContext`) and caches it for 2.5 s.
-- Every chat send calls `ensureContext()` (`extension/panel/panel.js:629`), which requests a fresh `page:context` with the shared **20 s** timeout (`CONTEXT_WAIT_MS`) and falls back to the last cached `state.page` if the host does not answer.
-- `addContextMessage(page)` (`extension/panel/panel.js:614`) turns the payload into a **hidden user message** whose `apiContent` is built by `pageContextContent()`: URL, title, description, up to 20 headings, then the text inside `<page_text> … </page_text>`.
-- It de-duplicates by `url|title|text.length|selection.length` (`lastContextKey`), so the same page is not re-sent on every turn. Because the key uses lengths, a page whose text changed but kept the same length is treated as unchanged.
+- Every chat send calls `ensureContext()` (`extension/panel/panel.js:2594`), which requests a fresh `page:context` with the shared **20 s** timeout (`CONTEXT_WAIT_MS`) and falls back to the last cached `state.page` if the host does not answer.
+- `addContextMessage(page)` (`extension/panel/panel.js:2555`) turns the payload into a **hidden user message** whose `apiContent` is built by `pageContextContent()`: URL, title, description, up to 20 headings, then the text inside `<page_text> … </page_text>`.
+- It de-duplicates by `url|title|hash` (`lastContextKey`), where the hash covers the description, headings, selection, and page text, so the same page is not re-sent on every turn while a same-length edit is still recognized.
 - Hidden context messages are not rendered, but they are part of `buildApiMessages()` and are persisted with the session (the last two hidden messages are kept by `messagesToKeep()`).
 - `renderPage()` shows the title, domain, a word-count badge (with a truncation tooltip), and whether a selection exists.
 
@@ -296,6 +296,6 @@ The two preference switches in `common/prefs.js` turn the manual actions into op
 - **Skipped content.** Form controls, buttons, media, SVG/canvas, iframes, script/style, `aria-hidden="true"` regions, and shadow DOM are not read. Image `alt` text is kept as `[image: alt]`.
 - **Snapshot semantics.** Lazy-loaded or infinite-scroll content that is not in the DOM yet is missing. The walk reflects the page at request time.
 - **Stale fallback.** If the 20 s context request times out, the panel reuses `state.page`; if that is also absent, the question is sent with no page context.
-- **Dedupe by length.** `url|title|text.length` means a same-length edit to the page is not re-sent.
+- **Dedupe by content.** `url|title|contentHash` covers description, headings, selection, and page text, so a same-length edit or a different same-length selection is re-sent.
 - **Selection is manual.** The selection action only fills or appends to the composer; it never sends. The selection may be stale by the time the user sends.
 - **Untrusted page text.** Page text is placed in a hidden user message inside `<page_text>` tags, but it is not sanitized or treated as untrusted instructions. A page that contains prompt-injection text is passed to the model as-is.

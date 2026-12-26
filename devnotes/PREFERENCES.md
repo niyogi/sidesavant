@@ -74,9 +74,10 @@ Conversations are archived in `chrome.storage.local` under `sidesavant:history`:
 - only visible turns are stored (last 40 per record): no page context, no attachment payloads
 - 30 records maximum and roughly 3 MB total, oldest dropped first
 - the per-tab session record carries the same `id`, so recall survives navigation
+- the session copy keeps the last 24 visible messages; saving merges the already-archived older messages back in so a reload does not shrink an existing 40-message archive
 - the history sheet (clock icon, top right) lists records and loads one into the panel; the next message continues it. **New chat** starts a fresh id. **Clear history** and **Clear all** (saved prompts) ask for inline confirmation before deleting.
 
-On recall, hidden context is deliberately dropped and `lastContextKey` reset, so the next send rebuilds context for the current page. Recall also clears the composer draft and the tab-level attachment tray so state from the conversation being left never crosses into the recalled one.
+On recall, hidden context is deliberately dropped and `lastContextKey` reset, so the next send rebuilds context for the current page. Recall also clears the composer draft and the tab-level attachment tray so state from the conversation being left never crosses into the recalled one. Clearing history keeps the visible conversation open but suppresses re-archiving that conversation id until a new chat starts; the suppression is carried in the session record so it survives a reload.
 
 ## Uninstall page
 

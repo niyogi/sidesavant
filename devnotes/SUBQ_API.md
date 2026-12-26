@@ -121,7 +121,8 @@ What goes into `messages` (`panel.js` `buildApiMessages()`):
 - one `system` message with the `SYSTEM_PROMPT`;
 - the full visible + hidden conversation history, in order. Hidden entries
   carry the extracted page text as `apiContent`; the page-context message is
-  deduplicated by `url|title|text.length` so re-sending does not repeat it;
+  deduplicated by `url|title|contentHash` (hash of description, first 20
+  headings, selection, and page text) so re-sending does not repeat it;
 - text attachments are inlined as `<attached_file name="…" type="…">…</attached_file>`;
 - image attachments turn the user content into OpenAI-style parts:
   `[{ type: 'text', text }, { type: 'image_url', image_url: { url: dataUrl } }]`.

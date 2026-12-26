@@ -226,6 +226,7 @@
     conversationId: '',
     history: [],
     historyOpen: false,
+    historyClearedId: '',
     prompts: [],
     promptsOpen: false,
     authorized: false,
@@ -1954,22 +1955,42 @@
 
   async function saveHistory() {
     if (!state.conversationId) return;
+    if (state.conversationId === state.historyClearedId) return;
     if (!state.messages.some((m) => !m.hidden && !m.notice)) return;
     const existing = (state.history || []).find((record) => record.id === state.conversationId);
     const meta = (state.page && state.page.meta) || {};
+    const visible = state.messages
+      .filter((m) => !m.hidden && !m.notice)
+      .map((m) => {
+        const item = { role: m.role, text: m.text, displayText: m.displayText, files: m.files, at: m.at };
+        if (Array.isArray(m.suggestions) && m.suggestions.length) item.suggestions = m.suggestions;
+        return item;
+      });
+    // A session restore keeps only the last 24 visible messages, while the
+    // archive holds 40. Merge the still-archived older messages back so saving
+    // after a reload does not silently shrink the record.
+    const archived = existing && Array.isArray(existing.messages) ? existing.messages : [];
+    const byKey = new Map();
+    for (const message of [...archived, ...visible]) {
+      if (!message || typeof message !== 'object') continue;
+      const key = JSON.stringify([
+        message.role || '',
+        Number(message.at) || 0,
+        message.text || '',
+        message.displayText || '',
+      ]);
+      // Visible entries win for the same identity (for example, suggestions
+      // added after the archive copy was written).
+      byKey.set(key, message);
+    }
+    const merged = Array.from(byKey.values());
+    merged.sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0));
     const record = {
       id: state.conversationId,
       title: conversationTitle(),
       url: (existing && existing.url) || meta.url || '',
       domain: (existing && existing.domain) || meta.domain || '',
-      messages: state.messages
-        .filter((m) => !m.hidden && !m.notice)
-        .slice(-40)
-        .map((m) => {
-          const item = { role: m.role, text: m.text, displayText: m.displayText, files: m.files, at: m.at };
-          if (Array.isArray(m.suggestions) && m.suggestions.length) item.suggestions = m.suggestions;
-          return item;
-        }),
+      messages: merged.slice(-40),
       createdAt: existing ? existing.createdAt : Date.now(),
       excludePage: Boolean(state.excludePage),
       updatedAt: Date.now(),
@@ -2059,9 +2080,25 @@
   async function clearHistory() {
     if (!(state.history || []).length) return;
     closeHistoryClearConfirm(false);
+    const previousClearedId = state.historyClearedId;
+    // Keep the visible conversation open, but do not silently re-archive it on
+    // the next save (new chat, pagehide, or another turn). Set this before the
+    // await so a save completing mid-clear cannot enqueue an upsert after the
+    // clear. An empty current conversation has nothing pre-clear to resurrect,
+    // so it stays archivable.
+    state.historyClearedId = state.messages.some((m) => !m.hidden && !m.notice)
+      ? state.conversationId
+      : '';
     const response = await historyRequest({ type: 'sidesavant:history-clear' });
-    if (response && Array.isArray(response.list)) state.history = response.list;
+    if (!response || response.ok === false) {
+      state.historyClearedId = previousClearedId;
+      await saveSession();
+      toast('Could not clear history.');
+      return;
+    }
+    if (Array.isArray(response.list)) state.history = response.list;
     else state.history = [];
+    await saveSession();
     renderHistory();
     toast('History cleared.');
     try { els.historyClose.focus(); } catch (_) { /* noop */ }
@@ -2414,6 +2451,7 @@
       await clearComposerDraft();
       const previousDomain = state.page && state.page.meta && state.page.meta.domain;
       state.conversationId = record.id;
+      state.historyClearedId = '';
       state.messages = (record.messages || []).map((message) => ({ ...message, at: message.at || Date.now() }));
       state.lastContextKey = '';
       state.excludePage = Boolean(record.excludePage);
@@ -2449,6 +2487,7 @@
       await settleStream();
       await saveHistory();
       state.conversationId = newId();
+      state.historyClearedId = '';
       state.messages = [];
       state.lastContextKey = '';
       state.excludePage = false;
@@ -2517,7 +2556,18 @@
   function addContextMessage(page) {
     if (!page || !page.text) return;
     const meta = page.meta || {};
-    const key = [meta.url, meta.title, page.text.length, (meta.selection || '').length].join('|');
+    // Hash the actual context inputs (not their lengths) so a same-length
+    // selection or a dynamic page edit is not mistaken for the previous page.
+    const key = [
+      meta.url || '',
+      meta.title || '',
+      contentHash(JSON.stringify([
+        meta.description || '',
+        Array.isArray(meta.headings) ? meta.headings.slice(0, 20) : [],
+        meta.selection || '',
+        page.text || '',
+      ])),
+    ].join('|');
     if (key === state.lastContextKey) return;
     state.lastContextKey = key;
     state.messages.push({
@@ -3182,6 +3232,8 @@
         id: state.conversationId,
         messages: messagesForStorage(keep),
         excludePage: Boolean(state.excludePage),
+        historySuppressed: Boolean(state.historyClearedId
+          && state.historyClearedId === state.conversationId),
         updatedAt: Date.now(),
       });
       if (ok) {
@@ -3204,6 +3256,7 @@
     state.excludePage = Boolean(saved && saved.excludePage);
     if (saved && Array.isArray(saved.messages) && saved.messages.length) {
       state.conversationId = saved.id || '';
+      state.historyClearedId = saved.historySuppressed && saved.id ? saved.id : '';
       state.messages = saved.messages;
       // Hidden turns are persisted without their text, so the next send must
       // fetch fresh page context instead of trusting a restored key.
@@ -6494,9 +6547,19 @@
         }
       }
       if (changes[HISTORY_KEY]) {
+        const previous = Array.isArray(changes[HISTORY_KEY].oldValue)
+          ? changes[HISTORY_KEY].oldValue
+          : (state.history || []);
         const next = Array.isArray(changes[HISTORY_KEY].newValue) ? changes[HISTORY_KEY].newValue : [];
         if (!sameHistory(state.history, next)) {
           state.history = next;
+          // Another tab cleared the archive: keep this open conversation visible
+          // but stop it from being re-archived on its next save.
+          if (!next.length && previous.length
+            && state.messages.some((m) => !m.hidden && !m.notice)) {
+            state.historyClearedId = state.conversationId;
+            void saveSession();
+          }
           if (state.historyOpen) renderHistory();
         }
       }

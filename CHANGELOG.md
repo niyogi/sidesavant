@@ -10,7 +10,9 @@ lives in `extension/manifest.json`, and the download package is rebuilt with
 
 - The Stack picker refreshes its tab list after a five-minute TTL and when tabs are created, updated, or closed; Select all works while rows are still being checked.
 - Quick actions and suggested replies no longer clear the composer draft or attachment tray. Selection prompts, saved prompts, and suggestions append to an existing draft, and recalling a conversation clears the previous draft and attachments.
-- Clearing History and Saved Prompts asks for confirmation. The History sheet footer stays inside the viewport.
+- Clearing History and Saved Prompts asks for confirmation, and a cleared conversation is not silently re-archived on the next save. The History sheet footer stays inside the viewport.
+- Restoring a long conversation from session storage no longer shrinks its archived history from 40 messages to 24.
+- Page context dedupe hashes the actual description, headings, selection, and text instead of comparing lengths.
 - The extraction cache invalidates on style, class, hidden, aria-hidden, open, alt, and role changes.
 - Page digests exclude textarea, select/option, contenteditable, SVG, and canvas text, and tag checks are case-insensitive.
 - Suggestion and tool-call markers inside Markdown code fences are inert.

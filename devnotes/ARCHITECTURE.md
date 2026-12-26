@@ -247,7 +247,7 @@ All keys are namespaced with `sidesavant:`. There is no server-side storage.
 
 | Key | Written by | Contents |
 | --- | --- | --- |
-| `sidesavant:chat:<tabId>` | `panel/panel.js` | `{ messages, updatedAt }`. Kept: the last 2 hidden page-context messages and the last 24 visible messages. |
+| `sidesavant:chat:<tabId>` | `panel/panel.js` | `{ id, messages, excludePage, historySuppressed, updatedAt }`. Kept: the last 2 hidden page-context messages and the last 24 visible messages. `historySuppressed` stops a cleared conversation from being re-archived after reload. |
 | `sidesavant:draft:<tabId>` | `panel/panel.js` | Composer draft string, saved 400 ms after typing stops and removed when empty. |
 
 `<tabId>` is the tab id obtained by the content script from the background
@@ -327,7 +327,7 @@ except to inject `content.js` when it is missing.
   `z-index: 2147483647` does not win. The panel has no mitigation for this.
 - **Session history is per tab id.** `sidesavant:chat:<tabId>` follows the
   tab, not the page: navigating within a tab keeps the conversation (the page
-  context is refreshed when URL, title, or text length changes), while a
+  context is refreshed when URL, title, or content hash changes), while a
   duplicated, restored, or newly opened tab gets a new id and an empty
   conversation. `background.js` removes the per-tab session and attachment
   keys when a tab closes; fallback mount ids (`m<token>`) used when the
