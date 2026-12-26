@@ -19,6 +19,9 @@ lives in `extension/manifest.json`, and the download package is rebuilt with
 - The extraction cache invalidates on style, class, hidden, aria-hidden, open, alt, and role changes.
 - Page digests exclude textarea, select/option, contenteditable, SVG, and canvas text, and tag checks are case-insensitive.
 - Suggestion and tool-call markers inside Markdown code fences are inert.
+- Assistant answers have a copy-answer control in the left gutter, visible on hover or keyboard focus.
+- Items-mode harvesting ignores navigation, header, footer, aside, and search regions even when it falls back to `document.body`.
+- In-flight action detection is cancelled when switching conversations, and auto-prompts queue in the composer while it runs.
 - Privacy and behavior notes in the README, onboarding, and devnotes match the shipped expectations (task answers are not saved, automation runs on page load, permissions include `unlimitedStorage`, and MCP/Stack-link network destinations are disclosed).
 
 ### MCP and browser-use

@@ -204,6 +204,7 @@
     busy: false,
     sending: false,
     detecting: false,
+    detectAbort: null,
     actionBusy: false,
     abort: null,
     lastContextKey: '',
@@ -751,6 +752,40 @@
     return span;
   }
 
+  const COPY_ANSWER_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.2" y="4.8" width="7" height="8.6" rx="1.2"/><path d="M10.8 4.8V3.4A1.2 1.2 0 0 0 9.6 2.2H4.4A1.2 1.2 0 0 0 3.2 3.4v7.2a1.2 1.2 0 0 0 1.2 1.2h.8"/></svg>';
+  const COPIED_ANSWER_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4l3 3 6.6-6.8"/></svg>';
+
+  function copyAnswerButton(getText) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'copy-answer';
+    btn.title = 'Copy answer';
+    btn.setAttribute('aria-label', 'Copy answer');
+    btn.innerHTML = COPY_ANSWER_ICON;
+    let resetTimer = null;
+    btn.addEventListener('click', () => {
+      const value = String(getText() || '');
+      if (!value) return;
+      const write = navigator.clipboard && typeof navigator.clipboard.writeText === 'function'
+        ? navigator.clipboard.writeText(value)
+        : Promise.reject(new Error('clipboard unavailable'));
+      write.then(() => {
+        btn.innerHTML = COPIED_ANSWER_ICON;
+        btn.title = 'Copied';
+        btn.setAttribute('aria-label', 'Copied');
+        btn.classList.add('copied');
+        clearTimeout(resetTimer);
+        resetTimer = setTimeout(() => {
+          btn.innerHTML = COPY_ANSWER_ICON;
+          btn.title = 'Copy answer';
+          btn.setAttribute('aria-label', 'Copy answer');
+          btn.classList.remove('copied');
+        }, 1400);
+      }).catch(() => { toast('Could not copy to the clipboard.'); });
+    });
+    return btn;
+  }
+
   function appendUserBubble(text, files) {
     const row = document.createElement('div');
     row.className = 'msg user';
@@ -789,6 +824,7 @@
     enhanceMarkdown(body);
     renderSuggestionChips(body, suggestions);
     row.append(avatar(), body);
+    if (String(text || '').trim()) row.append(copyAnswerButton(() => text));
     els.messages.appendChild(row);
     scrollIfSticky();
     return row;
@@ -846,6 +882,9 @@
         body.innerHTML = markdownHtml(full);
         enhanceMarkdown(body);
         renderSuggestionChips(body, parsed.suggestions);
+        if (full.trim() && !row.querySelector('.copy-answer')) {
+          row.append(copyAnswerButton(() => full));
+        }
         scrollIfSticky();
         return { text: parsed.text, suggestions: parsed.suggestions, call: withoutTool.call, malformed: withoutTool.malformed, more: withoutTool.more };
       },
@@ -2435,6 +2474,14 @@
     while ((state.busy || state.sending) && Date.now() - started < 3000) await sleep(50);
   }
 
+  function cancelActionDetection() {
+    if (!state.detectAbort) return;
+    try { state.detectAbort.abort(); } catch (_) { /* noop */ }
+    state.detectAbort = null;
+    state.detecting = false;
+    updateSendState();
+  }
+
   async function recallConversation(id) {
     if (state.switching) return;
     if (window.SideSavantAgent && window.SideSavantAgent.isActive()) window.SideSavantAgent.stop();
@@ -2446,6 +2493,7 @@
     }
     state.switching = true;
     try {
+      cancelActionDetection();
       await settleStream();
       await saveHistory();
       await clearComposerDraft();
@@ -2484,6 +2532,7 @@
     if (window.SideSavantAgent && window.SideSavantAgent.isActive()) window.SideSavantAgent.stop();
     state.switching = true;
     try {
+      cancelActionDetection();
       await settleStream();
       await saveHistory();
       state.conversationId = newId();
@@ -2937,15 +2986,21 @@
       return;
     }
     if (options.allowAgent && text && !state.detecting) {
+      const detectController = new AbortController();
+      state.detectAbort = detectController;
       state.detecting = true;
       updateSendState();
       let acts = false;
       try {
-        acts = await looksLikeAction(text);
+        acts = await looksLikeAction(text, detectController.signal);
       } finally {
-        state.detecting = false;
+        if (state.detectAbort === detectController) {
+          state.detectAbort = null;
+          state.detecting = false;
+        }
         updateSendState();
       }
+      if (detectController.signal.aborted) return;
       if (state.conversationId !== originConversationId) return;
       if (agentBlocksChat()) return;
       if (acts) {
@@ -3382,9 +3437,10 @@
   // A cheap prefilter keeps ordinary chat from paying for a Snap call. When
   // the message does look imperative, Snap decides whether it is a request to
   // operate the page or just a question about it.
-  async function looksLikeAction(text) {
+  async function looksLikeAction(text, signal) {
     if (!ACTION_HINT.test(text)) return false;
     try {
+      const timeout = AbortSignal.timeout(15000);
       const response = await SubQ.snap({
         state: 'PAGE: ' + ((state.page && state.page.meta && state.page.meta.title) || '') + '\nUSER MESSAGE: ' + text,
         questions: {
@@ -3397,7 +3453,7 @@
             },
           },
         },
-        signal: AbortSignal.timeout(15000),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
       const value = response && response.answers && response.answers.act && response.answers.act.noul;
       return typeof value === 'number' && value >= 0.65;
@@ -3454,7 +3510,7 @@
       toast('A page task is active; the prompt is in the composer.');
       return;
     }
-    if (state.busy || state.sending) {
+    if (state.busy || state.sending || state.detecting) {
       appendPrompt();
       toast('SideSavant is busy; the prompt is in the composer.');
       return;

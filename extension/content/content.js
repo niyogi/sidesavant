@@ -1738,6 +1738,11 @@
         const root = document.querySelector('main, [role="main"], article') || document.body;
         for (const anchor of root.querySelectorAll('a[href]')) {
           if (links.length >= CATALOG_MAX_LINKS) break;
+          // Ignore page chrome inside the chosen root, but keep links in the
+          // header/footer of an article card (common on listing pages).
+          const chrome = anchor.closest(BOILERPLATE_SELECTOR);
+          if (chrome && chrome !== root && root.contains(chrome)
+            && !(chrome.matches('header, footer') && chrome.closest('article'))) continue;
           if (anchor.matches && anchor.matches('a[rel~="next"]')) continue;
           const label = (anchor.textContent || '').replace(/\s+/g, ' ').trim();
           const aria = (anchor.getAttribute('aria-label') || '').trim();

@@ -223,7 +223,9 @@ cards, no icons, no illustration.
   beside a full-width serif body at 14.5 px / 1.58. Markdown is rendered and
   sanitized locally; headings stay serif, links use `--blue-ink` with a
   translucent underline, inline code sits on cream, code blocks invert to ink,
-  blockquotes get a 2 px rule, and tables fall back to sans at 11 px.
+  blockquotes get a 2 px rule, and tables fall back to sans at 11 px. A
+  hover/focus-visible copy-answer control sits under the avatar in the left
+  gutter so it neither shifts nor covers the answer text.
 
 Messages enter with a 220 ms `rise` animation (opacity plus 5 px translate).
 

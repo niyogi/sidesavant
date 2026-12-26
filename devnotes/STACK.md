@@ -312,8 +312,10 @@ until asked). The card stays up half a second after the last source settles so
 
 The harvest sheet starts in "Links on this page" (items): it reads the main
 content links from the page where the run starts, visits each once, and never
-follows pagination from that page. Discovery happens only on that first page,
-so a run cannot wander off a listing into the rest of the site. "Follow
+follows pagination or page-level navigation/header/footer/aside/search-region
+links from that page. Links in the header/footer of an `<article>` card are
+still treated as item links. Discovery happens only on that first page, so a
+run cannot wander off a listing into the rest of the site. "Follow
 pagination" walks rel=next and next-looking anchors across pages. Both keep one run record in storage.local,
 survive the panel remount on every navigation, and stop at a login, an origin
 change, the page/byte/time caps, or a dead end. Verified in Chrome on a
