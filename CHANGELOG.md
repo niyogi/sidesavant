@@ -14,6 +14,7 @@ lives in `extension/manifest.json`, and the download package is rebuilt with
 - The extraction cache invalidates on style, class, hidden, aria-hidden, open, alt, and role changes.
 - Page digests exclude textarea, select/option, contenteditable, SVG, and canvas text, and tag checks are case-insensitive.
 - Suggestion and tool-call markers inside Markdown code fences are inert.
+- Privacy and behavior notes in the README, onboarding, and devnotes match the shipped expectations (task answers are not saved, automation runs on page load, permissions include `unlimitedStorage`, and MCP/Stack-link network destinations are disclosed).
 
 ### MCP and browser-use
 
@@ -29,7 +30,12 @@ lives in `extension/manifest.json`, and the download package is rebuilt with
 ### Harvest
 
 - Stopping or closing a harvest no longer deletes its catalog record in a double-close race, and the panel keeps the pages it has not yet reconciled.
-- The catalog deny-list checks percent-decoded paths and query strings.
+- The catalog deny-list checks percent-decoded paths and query strings, including malformed escapes and double encoding.
+- Items mode collects links only from the starting listing page and does not wander into its pagination; Follow pagination mode keeps walking next pages.
+
+### Files
+
+- RTL PDF text reconstruction computes word gaps in the reading direction, so separate right-to-left runs keep their spaces.
 
 ### Site
 

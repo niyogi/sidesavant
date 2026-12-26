@@ -870,7 +870,7 @@
       }
       .label {
         position: fixed; background: #141311; color: #faf9f6;
-        font: 10px/1.2 -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif;
+        font: 10px/1.2 'Timeless Sans', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif;
         padding: 3px 6px; border-radius: 5px; white-space: nowrap;
         max-width: 260px; overflow: hidden; text-overflow: ellipsis;
         pointer-events: none;
@@ -1725,13 +1725,27 @@
   // the next load can resume exactly where this one stopped.
   const NEXT_LABEL = /^(next|next page|older|more|continue|→|›|»)$/i;
 
-  // What the harvest may follow from this page. In pages mode only
-  // pagination links count, so a catalog run cannot wander into the site's
-  // navigation. In items mode item links come from the main content, with
-  // pagination still first in line.
+  // What the harvest may follow from this page. In pages mode only pagination
+  // links count, so a catalog run cannot wander into the site's navigation. In
+  // items mode the main content links are collected from the starting page
+  // only: later pages are the items themselves and their links are not
+  // followed.
   function collectCatalogLinks(mode, first) {
     const links = [];
     try {
+      if (mode === 'items') {
+        if (!first) return links;
+        const root = document.querySelector('main, [role="main"], article') || document.body;
+        for (const anchor of root.querySelectorAll('a[href]')) {
+          if (links.length >= CATALOG_MAX_LINKS) break;
+          if (anchor.matches && anchor.matches('a[rel~="next"]')) continue;
+          const label = (anchor.textContent || '').replace(/\s+/g, ' ').trim();
+          const aria = (anchor.getAttribute('aria-label') || '').trim();
+          if (NEXT_LABEL.test(label) || NEXT_LABEL.test(aria)) continue;
+          links.push(anchor.getAttribute('href'));
+        }
+        return links;
+      }
       const next = document.querySelector('link[rel~="next"], a[rel~="next"]');
       if (next) links.push(next.getAttribute('href'));
       for (const anchor of document.querySelectorAll('a[href]')) {
@@ -1739,13 +1753,6 @@
         const label = (anchor.textContent || '').replace(/\s+/g, ' ').trim();
         const aria = (anchor.getAttribute('aria-label') || '').trim();
         if (NEXT_LABEL.test(label) || NEXT_LABEL.test(aria)) links.push(anchor.getAttribute('href'));
-      }
-      if (mode === 'items' && first) {
-        const root = document.querySelector('main, [role="main"], article') || document.body;
-        for (const anchor of root.querySelectorAll('a[href]')) {
-          if (links.length >= CATALOG_MAX_LINKS) break;
-          links.push(anchor.getAttribute('href'));
-        }
       }
     } catch (_) {
       /* no links */

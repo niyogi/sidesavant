@@ -17,7 +17,7 @@ Open it with the **S** in your toolbar or **⌥S** / **Alt+S** on any page.
 | **Remove ads** | Snap looks at the page's suspicious little rectangles, decides which are ads, and hides them. Turn it on and it runs as pages load; Undo is one click. |
 | **Read legalese** | Terms, privacy policies, licenses, contracts: detect them on load, then get a plain-English version in the panel. |
 | **Explain a selection** | Highlight anything, hover the little S, and choose **Explain this**. The panel opens and answers with the selection and the page in context. |
-| **Act on the page** | Ask it to fill a form, search a site, add something to a cart, or head to a new site and keep going. Savant plans the next move, Snap picks the control, missing details are asked for (and remembered), and payment/delete/send steps stop for your confirmation. |
+| **Act on the page** | Ask it to fill a form, search a site, add something to a cart, or head to a new site and keep going. Savant plans the next move, Snap picks the control, missing details are asked for (used for that task only and never saved), and payment/delete/send steps stop for your confirmation. |
 | **Remember the good parts** | Past conversations are archived locally and come back from the history icon, ready to continue. |
 | **Keep tabs apart** | One panel per tab, one conversation per tab, one draft per tab. Your work tab never hears about your recipe tab. |
 | **Bring files** | Text files and images ride along, stored locally in the extension. |
@@ -53,10 +53,10 @@ One key powers everything: chat, summaries, ad decisions, and legalese detection
 
 ## Private by default, in the boring way
 
-- **Every request goes straight to Subquadratic** at `https://api.subq.ai`. There is no SideSavant server, no proxy, no middleman.
+- **SubQ requests go straight to Subquadratic** at `https://api.subq.ai`. There is no SideSavant server, no proxy, no middleman.
 - **No tracking, no analytics, no telemetry.** No third-party scripts, no remote fonts, no pixels.
 - **Your key, conversations, drafts, and attachments stay in this browser** in `chrome.storage`. The key is only ever sent as the `Authorization` header to Subquadratic.
-- **Host permissions:** `https://api.subq.ai/*`, `http://*/*`, and `https://*/*`. The first is the SubQ API; the broad pair is what lets the Stack read the tabs you already have open and lets the panel run on whatever page you visit. They add no endpoints - `api.subq.ai` is still the only network destination - and there are no optional or runtime-requested permissions.
+- **Host permissions:** `https://api.subq.ai/*`, `http://*/*`, and `https://*/*`. The first is the SubQ API; the broad pair lets the panel run on pages and lets the Stack read open tabs. The only other outbound requests are direct fetches of links you add to the Stack and JSON-RPC calls to MCP servers you configure. There are no optional or runtime-requested permissions.
 - **Data retention:** SubQ deletes request inputs and outputs within 60 days by default. If you want nothing stored at all, enable **ZDR (zero data retention)** in the [Subquadratic console](https://console.subq.ai/settings) - with ZDR on, requests work normally and nothing is kept afterward. More in the [data retention docs](https://docs.subq.ai/using-the-api/data-retention/).
 
 ## The repository

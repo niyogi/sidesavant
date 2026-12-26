@@ -67,12 +67,12 @@ it resolves one of:
 | `{ ok: false, status: 0, message: 'Could not reach SubQ: …' }` | `fetch` rejected (network) |
 | `{ ok: false, status: 0, message: 'Enter a key first.' }` | Empty input, no request made |
 
-Callers (`panel.js` `saveKey`, `onboarding.js` `onSave`) only persist the key
-when `ok` is true, **or** when `status === 0` or `status >= 500` — a network
-blip or a SubQ outage should not throw away a key the user just pasted. In
-that case the UI says it was saved but could not be verified. Any other
-non-ok status (401, 403, 404, 429, …) is treated as a rejection: the key is not
-saved and the returned message is shown.
+Callers (`panel.js` `saveKey`, `onboarding.js` `onSave`) persist the key when
+`ok` is true, when `status === 0` or `status >= 500` (a network blip or SubQ
+outage should not throw away a pasted key), or when `status === 404` or `405`
+(the models endpoint could not verify it). In the latter cases the UI says it
+was saved but could not be verified. Any other non-ok status (401, 403, 429, …)
+is treated as a rejection: the key is not saved and the returned message is shown.
 
 ## Chat: `POST /v1/chat/completions`
 
@@ -364,6 +364,7 @@ client today; only the message reaches the UI.
 | `429` | `panel.js` `handleError` | Error card: "SubQ is rate limiting this key. Give it a moment and try again." |
 | `5xx` | `panel.js` `handleError` | Falls through to the generic card showing `error.message` (no automatic retry) |
 | `5xx` during key save | `panel.js` / `onboarding.js` | Key is saved anyway with "Saved, but SubQ could not be reached to verify it." |
+| `404`/`405` during key save | `panel.js` / `onboarding.js` | Key is saved anyway with "Saved. The models endpoint could not verify it." |
 | Network failure during chat/Snap | `chatStream` / `snap` | `fetch` rejects; the panel shows the generic error card with the browser message |
 | Network failure during verification | `verifyKey` | Returns `{ ok: false, status: 0, message: 'Could not reach SubQ: …' }` |
 | `AbortError` | `panel.js` `handleError` | Ignored (stop is handled in `streamReply`) |
@@ -383,13 +384,13 @@ There are no retries or backoff.
 - The panel listens to `chrome.storage.onChanged` for that key, so clearing or
   replacing it in another surface immediately updates the notice in every open
   panel.
-- **The only network endpoint the extension contacts is `https://api.subq.ai`.**
-  The manifest declares three host permissions: `https://api.subq.ai/*` for the
-  SubQ API, plus `http://*/*` and `https://*/*`. The broad pair exists because
-  the Stack reads the tabs the user already has open (and the content script
-  and panel run on ordinary pages); it is declared at install rather than
-  requested at runtime, and it does not add any network destination. There is
-  no analytics, telemetry, font CDN, or third-party script loading:
+- **The only built-in network endpoint is `https://api.subq.ai`.** The manifest
+  declares three host permissions: `https://api.subq.ai/*` for the SubQ API,
+  plus `http://*/*` and `https://*/*`. The broad pair lets the Stack read open
+  tabs and lets the panel run on ordinary pages; it also allows direct fetches
+  of links the user adds to the Stack and JSON-RPC calls to MCP servers the
+  user configures. There is no analytics, telemetry, font CDN, or third-party
+  script loading:
   Timeless fonts (`extension/fonts/`), `marked`, and `DOMPurify`
   (`extension/panel/vendor/`) are bundled locally.
 - Page content is only sent to SubQ as part of a chat or Snap request the user

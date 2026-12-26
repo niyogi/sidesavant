@@ -191,8 +191,12 @@ is hidden, stop on origin or login redirect.
 
 ## Privacy and security invariants
 
-- Text leaves the browser only as the single chat request to `api.subq.ai`.
-- Stack text in IndexedDB only; manifests in session storage.
+- Page and Stack text leaves the browser only in SubQ requests (chat or Snap)
+  to `api.subq.ai`. Adding a link fetches that URL directly, and MCP tool calls
+  go to the servers the user configured.
+- Stack text lives in IndexedDB and manifests in session storage. A live
+  harvest run keeps unread page text in its `sidesavant:catalog:<tabId>` record
+  in local storage until the panel reconciles and trims it.
 - The closed shadow root, the mount token and the "no token panel → host" rule
   are unchanged.
 
@@ -221,9 +225,9 @@ Fixes the harness found, applied in `content.js` and `panel.js`:
   `reconcileHarvestPages()` syncs the run record into the stack;
 - `MAX_CONTEXT_CHARS` now derives from `PER_SOURCE_MAX_CHARS` instead of the old 120000.
 
-Not covered by the harness: the optional-permission grant flow (needs a real
-permission prompt), items-mode harvesting (not enabled yet), and a request at the
-full 4M-token ceiling.
+Not covered by that original harness: the optional-permission grant flow (needs
+a real permission prompt), items-mode harvesting (now enabled and the default),
+and a request at the full 4M-token ceiling.
 
 ### Unreadable tabs
 
@@ -304,10 +308,10 @@ until asked). The card stays up half a second after the last source settles so
 ### Harvest modes
 
 The harvest sheet starts in "Links on this page" (items): it reads the main
-content links plus pagination from the page where the run starts and visits
-each once. Discovery happens only on that first page, so a run cannot wander
-off a listing into the rest of the site. "Follow pagination" walks rel=next and
-next-looking anchors across pages. Both keep one run record in storage.local,
+content links from the page where the run starts, visits each once, and never
+follows pagination from that page. Discovery happens only on that first page,
+so a run cannot wander off a listing into the rest of the site. "Follow
+pagination" walks rel=next and next-looking anchors across pages. Both keep one run record in storage.local,
 survive the panel remount on every navigation, and stop at a login, an origin
 change, the page/byte/time caps, or a dead end. Verified in Chrome on a
 six-item listing (the listing plus six items in the stack) and on a four-page

@@ -26,9 +26,9 @@ The design follows one split of responsibility:
 | Content script | `common/prefs.js`, `common/ads.js`, `common/actions.js`, `common/context.js`, `common/crawl.js`, `content/content.js`; matches `http://*/*`, `https://*/*`, `file:///*`, `run_at: document_idle`, `all_frames: false` |
 | Toolbar action | `action` with icons and title "Open SideSavant (⌥S)"; no popup, so `chrome.action.onClicked` fires |
 | Command | `toggle-panel`, suggested key `Alt+S` for both `default` and `mac` |
-| Web-accessible resource | `panel/panel.html`, exposed to `http://*/*`, `https://*/*`, and `file:///*` |
+| Web-accessible resource | `panel/panel.html` and `fonts/*.woff2`, exposed to `http://*/*`, `https://*/*`, and `file:///*` |
 | Options page | `options_ui.page: onboarding/onboarding.html`, `open_in_tab: true` |
-| Permissions | `storage`, `activeTab`, `scripting` |
+| Permissions | `storage`, `unlimitedStorage`, `activeTab`, `scripting` |
 | Host permissions | `https://api.subq.ai/*`, `http://*/*`, `https://*/*` |
 | Icons | `icons/icon16|32|48|128.png` |
 
@@ -51,8 +51,10 @@ the iframe element, its `src`, or its `contentWindow`. The iframe is an
 extension page, which is why it can use `chrome.storage` and call
 `api.subq.ai` directly (the manifest host permission applies to it).
 
-The service worker is deliberately thin: it holds no chat state and makes no
-SubQ calls. Chrome can suspend it at any time without affecting an open panel.
+The service worker holds no chat state, but it does proxy content-script Snap
+calls (page-load automation and ad detection) and owns browser operations such
+as tab harvesting, history writes, and per-tab storage cleanup. Chrome can
+suspend it at any time without affecting an open panel.
 
 ## 2. Panel lifecycle
 
@@ -219,7 +221,8 @@ Host → panel (`panel.js` handles these):
 The page itself is never a party to this bridge: the host reads and mutates
 the page DOM on the panel's behalf. The panel's SubQ calls go directly to
 `api.subq.ai` over `fetch`; the content script's on-load automation goes
-through the worker proxy described below.
+through the worker proxy described below. MCP requests go to the user-configured
+servers, and Stack link sources are fetched from the URL the user added.
 
 ## 4. Storage
 
@@ -229,7 +232,7 @@ All keys are namespaced with `sidesavant:`. There is no server-side storage.
 
 | Key | Written by | Contents |
 | --- | --- | --- |
-| `sidesavant:apiKey` | `panel/api.js` (`KEY_STORAGE`), used by panel settings and onboarding | SubQ API key string. The only secret. |
+| `sidesavant:apiKey` | `panel/api.js` (`KEY_STORAGE`), used by panel settings and onboarding | SubQ API key string. MCP header values are also secrets (in `sidesavant:mcpServers`). |
 | `sidesavant:panelWidth` | `content/content.js` | Last dragged panel width in px. Global, not per tab. |
 | `sidesavant:attachments:<tabId>` | `panel/panel.js` | Attachment tray for that tab: `{ id, name, type, size, kind, text | dataUrl }[]`. Persisted tray is trimmed to stay under 3 MB (byte estimate). |
 | `sidesavant:autoHideAds`, `sidesavant:autoLegalSummary` | `common/prefs.js` | Opt-in automatic page actions (default false). |
@@ -237,6 +240,8 @@ All keys are namespaced with `sidesavant:`. There is no server-side storage.
 | `sidesavant:prefsSurveyed` | `common/prefs.js` | The first-run preference survey has been completed. |
 | `sidesavant:mount:<mountId>` | `content/content.js` | `{ token, at }` written before the iframe loads; the panel's boot-time check. Removed with the tab. |
 | `sidesavant:history` | `panel/panel.js` | Archived conversations for the history sheet: `{ id, title, url, domain, messages, createdAt, updatedAt, bytes }[]`, capped at 30 records / ~3 MB. Visible turns only. |
+| `sidesavant:mcpServers` | `panel/mcp.js` | User-configured remote MCP endpoints and their headers (header values are secrets). |
+| `sidesavant:prompts`, `sidesavant:textSize` | `panel/panel.js` | Saved prompts and the panel type scale. |
 
 ### `chrome.storage.session` (in memory, cleared when the browser exits)
 

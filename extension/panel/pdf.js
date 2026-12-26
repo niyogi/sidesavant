@@ -142,7 +142,11 @@
       if (prev && out && !/\s$/.test(out) && !/^\s/.test(item.str)) {
         const prevWidth =
           prev.width > 0 ? prev.width : prev.str.length * Math.max(1, prev.size) * 0.5;
-        const gap = item.x - (prev.x + prevWidth);
+        const itemWidth =
+          item.width > 0 ? item.width : item.str.length * Math.max(1, item.size) * 0.5;
+        const gap = rtl
+          ? prev.x - (item.x + itemWidth)
+          : item.x - (prev.x + prevWidth);
         const space = Math.min(prev.size, item.size) * 0.25;
         if (gap > space) out += ' ';
       }
