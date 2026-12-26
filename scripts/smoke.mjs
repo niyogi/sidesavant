@@ -164,6 +164,18 @@ test('only skips MCP confirmation for unambiguously read-only tools', () => {
   assert.equal(A.toolIsReadOnly({ name: 'get_payments' }), false);
 });
 
+test('normalizes Snap risk verdicts and fails closed on unknown values', () => {
+  assert.deepEqual(A.normalizeRisk(0.2), { risk: 0.2, riskKnown: true, risky: false });
+  assert.deepEqual(A.normalizeRisk(0.5), { risk: 0.5, riskKnown: true, risky: true });
+  assert.deepEqual(A.normalizeRisk(true), { risk: 1, riskKnown: true, risky: true });
+  assert.deepEqual(A.normalizeRisk(false), { risk: 0, riskKnown: true, risky: false });
+  assert.deepEqual(A.normalizeRisk(1), { risk: 1, riskKnown: true, risky: true });
+  assert.deepEqual(A.normalizeRisk(undefined), { risk: null, riskKnown: false, risky: true });
+  assert.deepEqual(A.normalizeRisk('0.1'), { risk: null, riskKnown: false, risky: true });
+  assert.deepEqual(A.normalizeRisk(-1), { risk: null, riskKnown: false, risky: true });
+  assert.deepEqual(A.normalizeRisk(2), { risk: null, riskKnown: false, risky: true });
+});
+
 test('normalizes domains and matches subdomains', () => {
   assert.equal(P.normalizeDomain('https://www.Example.com/terms?x=1'), 'example.com');
   assert.equal(P.normalizeDomain('example.com:8080'), 'example.com');

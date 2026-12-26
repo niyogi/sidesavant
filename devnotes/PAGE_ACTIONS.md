@@ -71,7 +71,7 @@ The **Ask selection** chip (`#selection-chip`, `data-action="selection"`) calls 
 
 1. It requests a fresh `page:context` (20 s timeout), falling back to `state.page`.
 2. If `page.meta.selection` is empty it toasts "Select some text on the page first." and does nothing else.
-3. Otherwise it pre-fills the composer with:
+3. Otherwise it appends the selection block to the composer (with a blank line when a draft already exists):
 
    ```
    About this selection:
@@ -80,7 +80,7 @@ The **Ask selection** chip (`#selection-chip`, `data-action="selection"`) calls 
 
    ```
 
-   resizes the textarea, updates the send button, and focuses the input.
+   resizes the textarea, updates the send button, focuses the input, saves the draft, and toasts "Added to your draft." when it appended to existing text.
 
 It does **not** send automatically; the user can edit the prompt or add attachments first. The selection is whatever was selected when the context was requested, capped at 20,000 characters.
 
@@ -297,5 +297,5 @@ The two preference switches in `common/prefs.js` turn the manual actions into op
 - **Snapshot semantics.** Lazy-loaded or infinite-scroll content that is not in the DOM yet is missing. The walk reflects the page at request time.
 - **Stale fallback.** If the 20 s context request times out, the panel reuses `state.page`; if that is also absent, the question is sent with no page context.
 - **Dedupe by length.** `url|title|text.length` means a same-length edit to the page is not re-sent.
-- **Selection is manual.** The selection action only pre-fills the composer; it never sends. The selection may be stale by the time the user sends.
+- **Selection is manual.** The selection action only fills or appends to the composer; it never sends. The selection may be stale by the time the user sends.
 - **Untrusted page text.** Page text is placed in a hidden user message inside `<page_text>` tags, but it is not sanitized or treated as untrusted instructions. A page that contains prompt-injection text is passed to the model as-is.

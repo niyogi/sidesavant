@@ -2323,14 +2323,11 @@
 
   function usePrompt(prompt) {
     if (!prompt) return;
-    els.input.value = prompt.text;
-    autosize();
-    updateSendState();
-    void saveDraft();
+    if (appendToComposer(prompt.text)) toast('Added to your draft.');
     closePrompts(false);
     try {
       els.input.focus();
-      els.input.setSelectionRange(prompt.text.length, prompt.text.length);
+      els.input.setSelectionRange(els.input.value.length, els.input.value.length);
     } catch (_) { /* noop */ }
   }
 
@@ -2438,6 +2435,7 @@
     try {
       await settleStream();
       await saveHistory();
+      await clearComposerDraft();
       const previousDomain = state.page && state.page.meta && state.page.meta.domain;
       state.conversationId = record.id;
       state.messages = (record.messages || []).map((message) => ({ ...message, at: message.at || Date.now() }));
@@ -2480,16 +2478,10 @@
       state.excludePage = false;
       state.contextAt = 0;
       state.autoUndoShown = false;
-      state.attachments = [];
       els.messages.textContent = '';
       state.actionCard = null;
       state.stick = true;
-      els.input.value = '';
-      autosize();
-      renderAttachments();
-      await persistAttachments();
-      await saveDraft();
-      updateSendState();
+      await clearComposerDraft();
       maybeShowEmpty();
       closeHistory();
       renderPage();
@@ -3338,10 +3330,7 @@
       toast('Select some text on the page first.');
       return;
     }
-    els.input.value = 'About this selection:\n\n“' + selection + '”\n\n';
-    autosize();
-    updateSendState();
-    els.input.focus();
+    if (appendToComposer('About this selection:\n\n“' + selection + '”\n\n')) toast('Added to your draft.');
   }
 
   // ── Composer helpers ────────────────────────────────────────────────────
@@ -3379,37 +3368,57 @@
     return Boolean(els.input.value.trim() || state.attachments.length);
   }
 
+  // Programmatic fills must never destroy a draft already in the composer:
+  // append with a blank line, update UI state, and persist immediately.
+  // Returns true only when it appended to an existing draft (so callers can
+  // say so), not whether a write happened.
+  function appendToComposer(text) {
+    const addition = String(text == null ? '' : text);
+    if (!addition) return false;
+    const existing = els.input.value.replace(/\s*$/, '');
+    els.input.value = existing ? existing + '\n\n' + addition : addition;
+    autosize();
+    updateSendState();
+    void saveDraft();
+    els.input.focus();
+    try { els.input.setSelectionRange(els.input.value.length, els.input.value.length); } catch (_) { /* noop */ }
+    return existing.length > 0;
+  }
+
+  async function clearComposerDraft() {
+    clearTimeout(state.draftTimer);
+    state.draftTimer = null;
+    cancelSnapSuggestions();
+    state.attachments = [];
+    els.input.value = '';
+    autosize();
+    renderAttachments();
+    await persistAttachments();
+    await saveDraft();
+    updateSendState();
+  }
+
   // The selection picker or the legal-page automation can hand the panel a
   // prompt. Auto-submit when the panel is idle and the composer is empty;
   // otherwise keep the user's work and put the prompt somewhere safe.
   function handleAutoPrompt(prompt) {
     if (!prompt || !prompt.text) return;
+    const appendPrompt = () => {
+      if (els.input.value.includes(prompt.text)) return;
+      appendToComposer(prompt.text);
+    };
     if (window.SideSavantAgent && window.SideSavantAgent.isActive()) {
-      const existing = els.input.value.replace(/\s*$/, '');
-      if (!existing) els.input.value = prompt.text;
-      else if (!existing.includes(prompt.text)) els.input.value = existing + '\n\n' + prompt.text;
-      autosize();
-      updateSendState();
-      els.input.focus();
+      appendPrompt();
       toast('A page task is active; the prompt is in the composer.');
       return;
     }
     if (state.busy || state.sending) {
-      const existing = els.input.value.replace(/\s*$/, '');
-      if (!existing) els.input.value = prompt.text;
-      else if (!existing.includes(prompt.text)) els.input.value = existing + '\n\n' + prompt.text;
-      autosize();
-      updateSendState();
-      els.input.focus();
+      appendPrompt();
       toast('SideSavant is busy; the prompt is in the composer.');
       return;
     }
     if (composerHasWork()) {
-      const existing = els.input.value.replace(/\s*$/, '');
-      els.input.value = (existing ? existing + '\n\n' : '') + prompt.text;
-      autosize();
-      updateSendState();
-      els.input.focus();
+      appendPrompt();
       toast('Added to your draft.');
       return;
     }
@@ -6258,10 +6267,7 @@
   els.suggestions.addEventListener('click', (event) => {
     const suggestion = event.target.closest('.suggestion');
     if (!suggestion) return;
-    els.input.value = suggestion.dataset.prompt || '';
-    autosize();
-    updateSendState();
-    els.input.focus();
+    if (appendToComposer(suggestion.dataset.prompt || '')) toast('Added to your draft.');
   });
 
   // ── Stack, harvest, and meter wiring ───────────────────────────────────

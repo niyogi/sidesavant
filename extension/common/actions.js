@@ -88,6 +88,18 @@
     return bases.some((base) => TOOL_WRITE_WORDS.has(base));
   }
 
+  // Normalize a Snap risk answer. Unknown risk fails closed: the agent asks
+  // for confirmation rather than assuming an unassessed action is safe.
+  function normalizeRisk(value) {
+    const risk = typeof value === 'boolean' ? (value ? 1 : 0) : value;
+    const riskKnown = typeof risk === 'number' && Number.isFinite(risk) && risk >= 0 && risk <= 1;
+    return {
+      risk: riskKnown ? risk : null,
+      riskKnown,
+      risky: !riskKnown || risk >= 0.5,
+    };
+  }
+
   function clean(value, max = 240) {
     return String(value == null ? '' : value)
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e]/g, ' ')
@@ -330,6 +342,7 @@
     parsePlan,
     validatePlan,
     isRiskyText,
+    normalizeRisk,
     toolIsReadOnly,
     safeHttpUrl,
     sensitiveField,

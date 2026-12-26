@@ -82,12 +82,15 @@ risk question. It accepts a pick only when:
 - the winner leads the runner-up by at least 0.08.
 
 If no pick clears that bar, it runs one sharper second pass over the six
-highest-probability options and accepts a `choice` with confidence >= 0.5.
-Only then does it return "could not identify".
+highest-probability options, asks the risk question again for that pass, and
+accepts a `choice` with confidence >= 0.5. Only then does it return "could not
+identify".
 
 The risk gate ORs with a local keyword classifier
-(`place order`, `pay`, `delete`, `send`, …). A risky pick opens a confirmation
-card; the card can re-select on the current snapshot before acting.
+(`place order`, `pay`, `delete`, `send`, …). Each pass uses its own risk
+verdict, and an unknown verdict fails closed (treated as risky). A risky pick
+opens a confirmation card; the card can re-select on the current snapshot
+before acting.
 
 ## Execution
 

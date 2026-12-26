@@ -219,11 +219,17 @@
     for (const [key, value] of Object.entries(configured)) {
       if (key && typeof value === 'string') put(key, value);
     }
+    // The protocol version is transport-owned: a configured or stale value
+    // must never reach initialize, and the negotiated value is added below.
+    for (const key of Object.keys(out)) {
+      if (key.toLowerCase() === 'mcp-protocol-version') delete out[key];
+    }
     if (json) {
       put('Content-Type', 'application/json');
       put('Accept', 'application/json, text/event-stream');
     }
     if (state && state.sessionId) put('Mcp-Session-Id', state.sessionId);
+    if (state && state.protocolVersion) put('MCP-Protocol-Version', state.protocolVersion);
     return out;
   }
 
@@ -417,6 +423,7 @@
 
   async function initialize(name, state) {
     state.sessionId = '';
+    state.protocolVersion = '';
     state.initialized = false;
 
     const response = await post(name, {
@@ -531,7 +538,7 @@
   }
 
   // Best-effort DELETE of the server-side session. No body, no response use.
-  async function deleteSession(entry, sessionId) {
+  async function deleteSession(entry, sessionId, protocolVersion) {
     const url = entry && isHttpUrl(entry.url) ? entry.url.trim() : '';
     if (!url || !sessionId) return;
     const controller = new AbortController();
@@ -539,7 +546,7 @@
     try {
       await fetch(url, {
         method: 'DELETE',
-        headers: buildHeaders(entry, { sessionId }, false),
+        headers: buildHeaders(entry, { sessionId, protocolVersion }, false),
         signal: controller.signal,
       });
     } catch (_) {
@@ -567,7 +574,7 @@
     } catch (_) { /* storage is best-effort; the in-memory drop already happened */ }
 
     if (state && state.sessionId && entry) {
-      await deleteSession(entry, state.sessionId);
+      await deleteSession(entry, state.sessionId, state.protocolVersion);
     }
   }
 

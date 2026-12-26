@@ -75,7 +75,7 @@ Conversations are archived in `chrome.storage.local` under `sidesavant:history`:
 - the per-tab session record carries the same `id`, so recall survives navigation
 - the history sheet (clock icon, top right) lists records and loads one into the panel; the next message continues it. **New chat** starts a fresh id.
 
-On recall, hidden context is deliberately dropped and `lastContextKey` reset, so the next send rebuilds context for the current page.
+On recall, hidden context is deliberately dropped and `lastContextKey` reset, so the next send rebuilds context for the current page. Recall also clears the composer draft and the tab-level attachment tray so state from the conversation being left never crosses into the recalled one.
 
 ## Uninstall page
 

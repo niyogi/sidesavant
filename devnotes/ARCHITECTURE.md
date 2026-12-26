@@ -116,7 +116,11 @@ open. The panel requests page context itself on boot (`ensureContext`) and cache
 
 Quick actions and suggested-reply chips call `send()` with their own text and
 do not consume the composer draft or attachment tray; only explicit composer
-submissions (form submit or Enter, `fromComposer: true`) clear them.
+submissions (form submit or Enter, `fromComposer: true`) clear them. Other
+programmatic fills (selection, saved prompts, empty-state suggestions, and
+queued auto-prompts) append to an existing draft with a blank line instead of
+replacing it, and recalling a conversation clears the composer draft and
+tab-level attachment tray for the conversation it leaves.
 
 ### Width
 
@@ -361,7 +365,8 @@ when busy.
 words (snake/kebab/dotted/camelCase) and never lets a remote server's
 `readOnlyHint` override a write-shaped word or a destructive hint; write-shaped
 tools always go through the confirmation card. The policy is unit-tested in
-`scripts/smoke.mjs`.
+`scripts/smoke.mjs`, and `scripts/mcp.test.mjs` covers the transport's
+`MCP-Protocol-Version` header and re-initialization.
 
 **History.** `panel/panel.js` archives visible turns in
 `sidesavant:history` (local, 30 records / ~3 MB) and writes the conversation id
