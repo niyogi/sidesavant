@@ -357,10 +357,11 @@ opens the panel and queues `explain this:` plus the selection (20,000 char cap).
 The panel adds page context and submits when idle, or appends to the composer
 when busy.
 
-**MCP tools.** The read-only policy in `common/actions.js` never lets a remote
-server's `readOnlyHint` override a write-shaped tool name or a destructive hint;
-write-shaped tools always go through the confirmation card. The policy is
-unit-tested in `scripts/smoke.mjs`.
+**MCP tools.** The read-only policy in `common/actions.js` splits tool names into
+words (snake/kebab/dotted/camelCase) and never lets a remote server's
+`readOnlyHint` override a write-shaped word or a destructive hint; write-shaped
+tools always go through the confirmation card. The policy is unit-tested in
+`scripts/smoke.mjs`.
 
 **History.** `panel/panel.js` archives visible turns in
 `sidesavant:history` (local, 30 records / ~3 MB) and writes the conversation id

@@ -135,6 +135,33 @@ test('only skips MCP confirmation for unambiguously read-only tools', () => {
   assert.equal(A.toolIsReadOnly({ name: 'read_file', annotations: { readOnlyHint: false } }), false);
   assert.equal(A.toolIsReadOnly({ name: 'read_file', annotations: { destructiveHint: true } }), false);
   assert.equal(A.toolIsReadOnly({ name: 'weather_forecast', annotations: { readOnlyHint: true } }), true);
+  // Compound and less-common write names: a read-shaped prefix must not win
+  // over a write verb anywhere in the name, with or without a server hint.
+  assert.equal(A.toolIsReadOnly({ name: 'search_and_replace' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'find_and_modify' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'get_and_buy' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'save_note', readOnly: true }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'transfer_funds', readOnly: true }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'archive_doc' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'revoke_key' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'enable_feature' }), false);
+  // Word tokens keep ordinary read names working: read-prefixed plurals and
+  // non-write nouns do not trip the write list.
+  assert.equal(A.toolIsReadOnly({ name: 'get_settings' }), true);
+  assert.equal(A.toolIsReadOnly({ name: 'list_assets' }), true);
+  assert.equal(A.toolIsReadOnly({ name: 'get_properties' }), true);
+  assert.equal(A.toolIsReadOnly({ name: 'search_docs' }), true);
+  // camelCase, kebab-case, dotted names, inflections, and compound verbs.
+  assert.equal(A.toolIsReadOnly({ name: 'searchAndReplace' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'get-and-buy' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'get.settings' }), true);
+  assert.equal(A.toolIsReadOnly({ name: 'overwrite_file', readOnly: true }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'rewrite_file', readOnly: true }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'truncate_table', readOnly: true }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'search_and_overwrite' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'list_deleted_items' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'get_updates' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'get_payments' }), false);
 });
 
 test('normalizes domains and matches subdomains', () => {

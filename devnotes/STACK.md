@@ -132,7 +132,7 @@ stats = { chars, words, blocks, kept, dropped, truncated, reason, elapsedMs }
 - Time-box the walk at ~2 s (`performance.now()`), return partial text with `reason: 'time'`.
 - `truncated` is true when blocks were dropped, the joined text was cut to the cap, or the walk hit its time/element box; `reason` names it (`budget`, `time`, `elements`, or empty).
 
-The extraction is cached per URL and limit. Any DOM mutation outside SideSavant's own hosts bumps an epoch and forces a fresh walk (hiding or undoing ads drops the cache explicitly), so a send right after a page change never gets the previous text back.
+The extraction is cached per URL and limit. Any DOM mutation outside SideSavant's own hosts bumps an epoch and forces a fresh walk (hiding or undoing ads drops the cache explicitly), so a send right after a page change never gets the previous text back. The observer watches `childList`, `characterData`, and the display/extraction-affecting attributes `style`, `class`, `hidden`, `aria-hidden`, `open`, `alt`, and `role`; the panel, picker, and agent highlight hosts are ignored.
 
 ## Allocation (`SideSavantContext.allocate(budget, sources)`)
 

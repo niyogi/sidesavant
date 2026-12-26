@@ -24,8 +24,69 @@
   // MCP tool names are classified conservatively before a call may skip the
   // confirmation card. A remote server's readOnlyHint is advisory and can
   // never override a write-shaped name or a destructive annotation.
-  const TOOL_READ_NAME = /^(get|list|search|read|find|fetch|query|describe|lookup|inspect|status|show|resolve|retrieve|check|count)([_\-. ]|$)/i;
-  const TOOL_WRITE_NAME = /(create|update|delete|remove|write|send|post|put|patch|set|add|insert|edit|move|rename|upload|download|execute|run|invoke|submit|publish|merge|close|open|start|stop|cancel|approve|pay|order|book|drop|clear|reset|install|uninstall)/i;
+  const TOOL_READ_WORDS = new Set([
+    'get', 'list', 'search', 'read', 'find', 'fetch', 'query', 'describe',
+    'lookup', 'inspect', 'status', 'show', 'resolve', 'retrieve', 'check',
+    'count', 'view', 'display', 'browse', 'enumerate', 'ping',
+  ]);
+  const TOOL_WRITE_WORDS = new Set([
+    'create', 'update', 'delete', 'remove', 'write', 'send', 'post', 'put',
+    'patch', 'set', 'add', 'insert', 'edit', 'move', 'rename', 'upload',
+    'download', 'execute', 'run', 'invoke', 'submit', 'publish', 'merge',
+    'close', 'open', 'start', 'stop', 'cancel', 'approve', 'reject', 'accept',
+    'pay', 'order', 'book', 'drop', 'clear', 'reset', 'install', 'uninstall',
+    'replace', 'modify', 'alter', 'change', 'append', 'prepend', 'save',
+    'apply', 'enable', 'disable', 'lock', 'unlock', 'activate', 'deactivate',
+    'archive', 'restore', 'sync', 'import', 'export', 'deploy', 'schedule',
+    'assign', 'tag', 'label', 'destroy', 'kill', 'terminate', 'wipe', 'purge',
+    'revoke', 'grant', 'share', 'invite', 'buy', 'purchase', 'charge',
+    'refund', 'transfer', 'deposit', 'withdraw', 'sell', 'bid', 'trade',
+    'checkout', 'subscribe', 'donate', 'redeem', 'email', 'message', 'reply',
+    'notify', 'comment', 'copy', 'paste', 'clone', 'fork', 'commit', 'push',
+    'trigger', 'generate', 'overwrite', 'override', 'truncate', 'mutate',
+    'upsert', 'exec', 'persist', 'increment', 'decrement', 'dispatch',
+    'enqueue', 'dequeue', 'register', 'unregister', 'deregister', 'migrate',
+    'seed', 'flush', 'rotate', 'payment', 'authorize', 'deauthorize',
+  ]);
+
+  // Split snake_case, kebab-case, dotted and camelCase tool names into words,
+  // so "list_messages" is not mistaken for a messaging verb while
+  // "search_and_replace" still exposes its write verb.
+  function toolNameTokens(value) {
+    return String(value || '')
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean);
+  }
+
+  // Exact words plus common inflections and compound suffixes (overwrite,
+  // deleted, updates, running), without letting a short root like "set"
+  // match an unrelated noun like "settings".
+  function toolTokenIsWrite(token) {
+    if (!token) return false;
+    if (TOOL_WRITE_WORDS.has(token)) return true;
+    for (const word of TOOL_WRITE_WORDS) {
+      if (word.length >= 3 && token.length > word.length && token.endsWith(word)) return true;
+    }
+    const bases = [];
+    if (token.endsWith('ies')) bases.push(token.slice(0, -3) + 'y');
+    if (token.endsWith('es')) bases.push(token.slice(0, -2));
+    if (token.endsWith('s')) bases.push(token.slice(0, -1));
+    if (token.endsWith('ied')) bases.push(token.slice(0, -3) + 'y');
+    if (token.endsWith('ed')) {
+      const stem = token.slice(0, -2);
+      bases.push(stem, token.slice(0, -1));
+      if (/([b-df-hj-np-tv-z])\1$/.test(stem)) bases.push(stem.slice(0, -1));
+    }
+    if (token.endsWith('ing')) {
+      const stem = token.slice(0, -3);
+      bases.push(stem, stem + 'e');
+      if (/([b-df-hj-np-tv-z])\1$/.test(stem)) bases.push(stem.slice(0, -1));
+    }
+    return bases.some((base) => TOOL_WRITE_WORDS.has(base));
+  }
 
   function clean(value, max = 240) {
     return String(value == null ? '' : value)
@@ -171,8 +232,9 @@
   // may only whitelist otherwise neutral names such as "weather_forecast".
   function toolIsReadOnly(tool) {
     if (!tool || typeof tool !== 'object') return false;
-    const name = String(tool.name || '');
-    if (!name || TOOL_WRITE_NAME.test(name)) return false;
+    const tokens = toolNameTokens(tool.name);
+    if (!tokens.length) return false;
+    if (tokens.some(toolTokenIsWrite)) return false;
     if (tool.destructive === true || tool.destructiveHint === true) return false;
     const notes = tool.annotations || (tool.inputSchema && tool.inputSchema.annotations);
     if (notes) {
@@ -182,7 +244,7 @@
     if (tool.readOnly === false || tool.readonly === false) return false;
     if (tool.readOnly === true || tool.readonly === true) return true;
     if (notes && (notes.readOnlyHint === true || notes.readOnly === true)) return true;
-    return TOOL_READ_NAME.test(name);
+    return TOOL_READ_WORDS.has(tokens[0]);
   }
 
   function elementLine(element) {

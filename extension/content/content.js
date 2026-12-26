@@ -58,6 +58,7 @@
   let shadow = null;
   let frame = null;
   let wrap = null;
+  let highlightHost = null;
   let tabId = null;
   let open = false;
   let width = DEFAULT_WIDTH;
@@ -161,11 +162,11 @@
   let textObserver = null;
 
   function ownNode(node) {
-    if (!host && !pickerHost) return false;
+    if (!host && !pickerHost && !highlightHost) return false;
     let el = node;
     if (el && el.nodeType !== Node.ELEMENT_NODE) el = el.parentElement;
     while (el) {
-      if (el === host || el === pickerHost) return true;
+      if (el === host || el === pickerHost || el === highlightHost) return true;
       el = el.parentElement;
     }
     return false;
@@ -187,7 +188,13 @@
     if (textObserver || typeof MutationObserver === 'undefined' || !document.documentElement) return;
     try {
       textObserver = new MutationObserver(noteDomChanges);
-      textObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+      textObserver.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['style', 'class', 'hidden', 'aria-hidden', 'open', 'alt', 'role'],
+      });
     } catch (_) {
       textObserver = null;
     }
@@ -616,8 +623,8 @@
       el.style.setProperty('display', 'none', 'important');
       count += 1;
     }
-    // Hiding is a style-only change, which the extraction cache's observer
-    // does not watch for; drop the cached text ourselves.
+    // Drop the cached text immediately instead of waiting for the observer
+    // callback to bump the epoch for the style mutation.
     if (count) textCache = null;
     return { hidden: count, undoable: hidden.size };
   }
@@ -659,7 +666,6 @@
   // picks one; this binds that id to the exact node it scored, so a stale or
   // ambiguous label can never resolve to a different element by accident.
   const agentElements = new Map();
-  let highlightHost = null;
   let highlightRing = null;
   let highlightLabel = null;
   let highlightTimer = null;
