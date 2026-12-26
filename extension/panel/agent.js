@@ -281,6 +281,10 @@
         return false;
       }
       if (await handOffToNewTab(text)) return true;
+      if (bridge.isChatBusy && bridge.isChatBusy()) {
+        bridge.toast('Finish the current reply first.');
+        return false;
+      }
       task = newTask(text);
       agentStatus = 'Getting ready…';
       bridge.hideEmpty();
@@ -364,7 +368,7 @@
   }
 
   function isBusy() {
-    return running || Boolean(task && ['running', 'navigating', 'waiting', 'confirm'].includes(task.status));
+    return starting || running || Boolean(task && ['running', 'navigating', 'waiting', 'confirm'].includes(task.status));
   }
 
   // ── The loop ────────────────────────────────────────────────────────────

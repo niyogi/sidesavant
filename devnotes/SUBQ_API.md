@@ -134,7 +134,8 @@ Two paths:
    `event-stream`): read with `response.body.getReader()` and a streaming
    `TextDecoder`, split on `\n`, strip a trailing `\r`.
    - Lines that do not start with `data:` are ignored.
-   - `payload` is `line.slice(5).trim()`; empty payloads and `[DONE]` are ignored.
+   - `payload` is `line.slice(5).trim()`; empty payloads are ignored and `[DONE]` completes the stream immediately (the reader is cancelled without waiting for socket EOF).
+   - An idle timeout of 90 seconds (`CHAT_IDLE_TIMEOUT_MS`) aborts a stalled stream with a `TimeoutError` and resets on every received chunk.
    - Lines that are not valid JSON are skipped silently.
    - Only `event.choices[0]` is read: its `finish_reason` and `delta`.
    - `finish_reason` is kept whenever a chunk carries it (often the final
@@ -367,9 +368,11 @@ client today; only the message reaches the UI.
 | Network failure during verification | `verifyKey` | Returns `{ ok: false, status: 0, message: 'Could not reach SubQ: …' }` |
 | `AbortError` | `panel.js` `handleError` | Ignored (stop is handled in `streamReply`) |
 
-Chat requests have no built-in timeout: a stream can be stopped with the panel's
-Stop button (an `AbortController`). Snap requests in the Strip ads flow are
-bounded by `AbortSignal.timeout(60000)`. There are no retries or backoff.
+Chat streams stop on `[DONE]` or after 90 seconds without bytes (a
+non-streaming JSON response is bounded by 90 seconds from headers), and a
+stream can still be stopped with the panel's Stop button (an `AbortController`).
+Snap requests in the Strip ads flow are bounded by `AbortSignal.timeout(60000)`.
+There are no retries or backoff.
 
 ## Key storage and privacy boundary
 

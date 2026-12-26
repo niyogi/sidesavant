@@ -61,6 +61,25 @@
   // The deny list guards what a catalog visits, so match the part that names
   // the resource (path plus query), never the hostname: paypal.com and
   // admin.example.org are ordinary sites, not admin or payment pages.
+  // Decode valid percent sequences independently, so one malformed escape
+  // cannot mask a valid encoded deny word. Repeated passes catch double
+  // encoding like %2563heckout, with a small bound.
+  function decodeDenyTarget(value) {
+    let current = String(value == null ? '' : value);
+    for (let pass = 0; pass < 3; pass += 1) {
+      const decoded = current.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+        try {
+          return decodeURIComponent(run);
+        } catch (_) {
+          return run.replace(/%([0-9A-Fa-f]{2})/g, (__, hex) => String.fromCharCode(parseInt(hex, 16)));
+        }
+      });
+      if (decoded === current) break;
+      current = decoded;
+    }
+    return current;
+  }
+
   function isDenied(url) {
     const raw = String(url == null ? '' : url);
     let target = raw;
@@ -71,6 +90,7 @@
       // Unparseable input keeps the whole string, so a deny word anywhere in
       // it still wins: over-matching is safer than crawling a checkout link.
     }
+    target = decodeDenyTarget(target);
     return DENY_PATTERN.test(target);
   }
 

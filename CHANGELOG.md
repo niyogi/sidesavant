@@ -23,10 +23,13 @@ lives in `extension/manifest.json`, and the download package is rebuilt with
 - Switching tabs pauses a running browser-use task, and boot-time auto-resume respects a hidden tab.
 - Planner-supplied typed values keep newlines, tabs, and spacing. Native checkbox and radio clicks report `changed: true`.
 - Staged typed values and harvest watermarks are pruned on tab close and worker boot.
+- Chat streaming completes on the SSE `[DONE]` sentinel and has a 90-second idle timeout.
+- Work-lane guards now cover error retries, source-drop retries, and the agent during action detection.
 
 ### Harvest
 
 - Stopping or closing a harvest no longer deletes its catalog record in a double-close race, and the panel keeps the pages it has not yet reconciled.
+- The catalog deny-list checks percent-decoded paths and query strings.
 
 ### Site
 

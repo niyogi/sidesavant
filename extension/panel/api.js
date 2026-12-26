@@ -13,6 +13,7 @@
   const CHAT_MODEL = 'subq-savant-1.4';
   const SNAP_MODEL = 'subq-snap-1.3';
   const KEY_STORAGE = 'sidesavant:apiKey';
+  const CHAT_IDLE_TIMEOUT_MS = 90000;
 
   class SubQError extends Error {
     constructor(message, status, code) {
@@ -106,98 +107,144 @@
   // Streams an assistant reply. onDelta receives visible text only; reasoning
   // tokens are reported separately so the panel can show a quiet "thinking"
   // state without printing the model's scratchpad.
-  async function chatStream({ messages, signal, onDelta, onReasoning }) {
+  async function chatStream({ messages, signal, onDelta, onReasoning, idleTimeoutMs = CHAT_IDLE_TIMEOUT_MS }) {
     const key = await getApiKey();
     if (!key) throw new SubQError('Add your SubQ API key to start.', 401, 'missing_key');
+    const idleMs = Number(idleTimeoutMs) > 0 ? Number(idleTimeoutMs) : CHAT_IDLE_TIMEOUT_MS;
 
-    const response = await fetch(BASE + '/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer ' + key,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: CHAT_MODEL,
-        messages,
-        stream: true,
-      }),
-      signal,
-    });
-
-    if (!response.ok) {
-      throw new SubQError(await readError(response), response.status);
-    }
-
-    const contentType = response.headers.get('content-type') || '';
-    if (!response.body || !contentType.includes('event-stream')) {
-      // A non-streaming response is still a valid answer.
-      let data;
-      try {
-        data = await response.json();
-      } catch (_) {
-        throw new SubQError('SubQ returned an unexpected response.', response.status);
-      }
-      if (data && data.error) {
-        throw new SubQError(data.error.message || 'SubQ returned an error.', response.status);
-      }
-      const choice = data?.choices?.[0];
-      const text = choice?.message?.content || data?.output_text || '';
-      if (text && onDelta) onDelta(text);
-      return { text, finishReason: (choice && choice.finish_reason) || '' };
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let full = '';
-    let finishReason = '';
-
-    const handleLine = (rawLine) => {
-      const line = rawLine.replace(/\r$/, '');
-      if (!line.startsWith('data:')) return;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === '[DONE]') return;
-      let event;
-      try {
-        event = JSON.parse(payload);
-      } catch (_) {
-        return;
-      }
-      if (event && event.error) {
-        throw new SubQError(event.error.message || 'SubQ stream error', 0, 'stream_error');
-      }
-      const choice = event?.choices?.[0];
-      // finish_reason often arrives on its own final chunk, with no delta.
-      if (choice && choice.finish_reason) finishReason = choice.finish_reason;
-      const delta = choice?.delta;
-      if (!delta) return;
-      if (delta.reasoning && onReasoning) onReasoning(delta.reasoning);
-      if (delta.content) {
-        full += delta.content;
-        if (onDelta) onDelta(delta.content);
+    const idleController = new AbortController();
+    let idleTimer = null;
+    let idleExpired = false;
+    const clearIdle = () => {
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
       }
     };
+    const resetIdle = () => {
+      clearIdle();
+      idleTimer = setTimeout(() => {
+        idleExpired = true;
+        try { idleController.abort(); } catch (_) { /* noop */ }
+      }, idleMs);
+    };
+    const requestSignal = signal ? AbortSignal.any([signal, idleController.signal]) : idleController.signal;
+    const timeoutError = () => {
+      const error = new SubQError('SubQ took too long to answer. Try again.', 0, 'timeout');
+      error.name = 'TimeoutError';
+      return error;
+    };
 
+    resetIdle();
     try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let newline;
-        while ((newline = buffer.indexOf('\n')) >= 0) {
-          const line = buffer.slice(0, newline);
-          buffer = buffer.slice(newline + 1);
-          handleLine(line);
-        }
-      }
-      // Flush a final event that arrived without a trailing newline.
-      buffer += decoder.decode();
-      for (const line of buffer.split('\n')) handleLine(line);
-    } finally {
-      try { await reader.cancel(); } catch (_) { /* already closed or aborted */ }
-    }
+      const response = await fetch(BASE + '/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + key,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: CHAT_MODEL,
+          messages,
+          stream: true,
+        }),
+        signal: requestSignal,
+      });
+      if (idleExpired) throw timeoutError();
+      resetIdle();
 
-    return { text: full, finishReason };
+      if (!response.ok) {
+        throw new SubQError(await readError(response), response.status);
+      }
+
+      const contentType = response.headers.get('content-type') || '';
+      if (!response.body || !contentType.includes('event-stream')) {
+        // A non-streaming response is still a valid answer.
+        let data;
+        try {
+          data = await response.json();
+        } catch (_) {
+          throw new SubQError('SubQ returned an unexpected response.', response.status);
+        }
+        if (data && data.error) {
+          throw new SubQError(data.error.message || 'SubQ returned an error.', response.status);
+        }
+        const choice = data?.choices?.[0];
+        const text = choice?.message?.content || data?.output_text || '';
+        if (text && onDelta) onDelta(text);
+        return { text, finishReason: (choice && choice.finish_reason) || '' };
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let full = '';
+      let finishReason = '';
+      let completed = false;
+
+      const handleLine = (rawLine) => {
+        const line = rawLine.replace(/\r$/, '');
+        if (!line.startsWith('data:')) return;
+        const payload = line.slice(5).trim();
+        if (!payload) return;
+        if (payload === '[DONE]') {
+          completed = true;
+          return;
+        }
+        let event;
+        try {
+          event = JSON.parse(payload);
+        } catch (_) {
+          return;
+        }
+        if (event && event.error) {
+          throw new SubQError(event.error.message || 'SubQ stream error', 0, 'stream_error');
+        }
+        const choice = event?.choices?.[0];
+        // finish_reason often arrives on its own final chunk, with no delta.
+        if (choice && choice.finish_reason) finishReason = choice.finish_reason;
+        const delta = choice?.delta;
+        if (!delta) return;
+        if (delta.reasoning && onReasoning) onReasoning(delta.reasoning);
+        if (delta.content) {
+          full += delta.content;
+          if (onDelta) onDelta(delta.content);
+        }
+      };
+
+      try {
+        while (!completed) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          resetIdle();
+          buffer += decoder.decode(value, { stream: true });
+          let newline;
+          while ((newline = buffer.indexOf('\n')) >= 0) {
+            const line = buffer.slice(0, newline);
+            buffer = buffer.slice(newline + 1);
+            handleLine(line);
+            if (completed) break;
+          }
+        }
+        if (!completed) {
+          // Flush a final event that arrived without a trailing newline.
+          buffer += decoder.decode();
+          for (const line of buffer.split('\n')) {
+            handleLine(line);
+            if (completed) break;
+          }
+        }
+      } finally {
+        try { await reader.cancel(); } catch (_) { /* already closed or aborted */ }
+      }
+
+      return { text: full, finishReason };
+    } catch (error) {
+      if (idleExpired && !(signal && signal.aborted)) throw timeoutError();
+      throw error;
+    } finally {
+      clearIdle();
+    }
   }
 
   // A single non-streaming completion. The browser-use planner needs a
@@ -273,6 +320,7 @@
     CHAT_MODEL,
     SNAP_MODEL,
     KEY_STORAGE,
+    CHAT_IDLE_TIMEOUT_MS,
     SubQError,
     getApiKey,
     setApiKey,

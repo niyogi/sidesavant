@@ -2851,15 +2851,18 @@
     addErrorCard(fallbackTitle, error.message || 'Something went wrong.', retryLabel, retry);
   }
 
+  function agentBlocksChat() {
+    if (!window.SideSavantAgent || !window.SideSavantAgent.isBusy()) return false;
+    toast('Finish or stop the page task first.');
+    return true;
+  }
+
   async function send(rawText, options = {}) {
     if (state.busy || state.sending || state.detecting) return;
     // A new send retires the previous failure's actions even before the
     // request starts (streamReply does it again for a direct retry).
     retireErrorCards();
-    if (window.SideSavantAgent && window.SideSavantAgent.isBusy()) {
-      toast('Finish or stop the page task first.');
-      return;
-    }
+    if (agentBlocksChat()) return;
     const draftAtStart = els.input.value;
     const originConversationId = state.conversationId;
     // Only a send that explicitly came from the composer may consume the draft
@@ -2894,6 +2897,7 @@
         updateSendState();
       }
       if (state.conversationId !== originConversationId) return;
+      if (agentBlocksChat()) return;
       if (acts) {
         const started = await window.SideSavantAgent.start(text);
         if (!started) return;
@@ -2910,12 +2914,14 @@
     try {
       if (!(await ensureKey())) return;
       if (state.conversationId !== originConversationId) return;
+      if (agentBlocksChat()) return;
 
       // An excluded page is not fetched for the send at all, so a slow or
       // unresponsive page cannot delay the reply or produce an error.
       if (!state.excludePage) {
         const page = await ensureContext();
         if (state.conversationId !== originConversationId) return;
+        if (agentBlocksChat()) return;
         addContextMessage(page);
       }
       syncStackMessage();
@@ -2953,6 +2959,7 @@
   }
 
   async function streamReply() {
+    if (agentBlocksChat()) return;
     retireErrorCards();
     cancelSnapSuggestions();
     setBusy(true);
@@ -5814,8 +5821,9 @@
 
   async function dropSourceAndRetry() {
     // Same guard as the generic retry: a card from an older send must not
-    // start a second stream while one is running.
+    // start a second stream while one is running or an agent is active.
     if (state.busy || state.sending) return;
+    if (agentBlocksChat()) return;
     const source = state.stack.sources
       .slice()
       .sort((a, b) => (Number(b.chars) || 0) - (Number(a.chars) || 0))[0];
@@ -5823,8 +5831,13 @@
       toast('There are no stacked sources to drop.');
       return;
     }
-    await removeStackSource(source.id);
-    syncStackMessage();
+    state.sending = true;
+    try {
+      await removeStackSource(source.id);
+      syncStackMessage();
+    } finally {
+      state.sending = false;
+    }
     toast('Dropped ' + (source.title || 'a source') + '. Retrying…');
     await streamReply();
   }
@@ -6521,7 +6534,7 @@
       toast,
       hideEmpty,
       maybeShowEmpty,
-      isChatBusy: () => state.busy || state.sending,
+      isChatBusy: () => state.busy || state.sending || state.detecting,
       getPage: () => state.page,
       recordTurn: recordAgentTurn,
     });

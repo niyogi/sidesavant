@@ -236,6 +236,22 @@ test('matches the deny list on path and query, not the host', () => {
   assert.equal(R.isDenied(''), false);
 });
 
+test('decodes percent-encoded paths before applying the deny list', () => {
+  assert.equal(R.isDenied('https://a.com/%63heckout'), true);
+  assert.equal(R.isDenied('https://a.com/%61dmin/users'), true);
+  assert.equal(R.isDenied('https://a.com/cart?next=%2Flogout'), true);
+  // Malformed escapes keep the encoded text instead of throwing, but valid
+  // escapes in the same URL are still decoded.
+  assert.equal(R.isDenied('https://a.com/%E0%A4%A'), false);
+  assert.equal(R.isDenied('https://a.com/%63heckout?discount=50%'), true);
+  assert.equal(R.isDenied('https://a.com/%63heckout/%E0%A4%A'), true);
+  assert.equal(R.isDenied('/%61dmin/users'), true);
+  assert.equal(R.isDenied('https://a.com/%2563heckout'), true);
+  // Decoding applies only to the path/query, never the hostname.
+  assert.equal(R.isDenied('https://paypal.com/%68elp'), false);
+  assert.equal(R.isDenied('https://admin.example.org/%64ocs'), false);
+});
+
 test('keeps catalog links on hosts that contain a deny word', () => {
   const merged = R.mergeQueue([], [
     'https://paypal.com/help',
