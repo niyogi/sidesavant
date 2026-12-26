@@ -115,6 +115,9 @@ On show, the host posts `host:shown`; the panel focuses the composer. On hide
 it posts `host:hidden`. The panel's close button and Escape handling send
 `panel:close` to the host. Page-side Escape closes the panel only when it is
 open. The panel requests page context itself on boot (`ensureContext`) and caches it for 2.5 s.
+If the page removes `#sidesavant-panel-host`, the next show rebuilds it as long
+as this extension context still owns the page (a superseded old context refuses
+to rebuild).
 
 Quick actions and suggested-reply chips call `send()` with their own text and
 do not consume the composer draft or attachment tray; only explicit composer

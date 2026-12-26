@@ -4294,8 +4294,11 @@
     });
   }
 
-  function readTab(tabId, maxChars) {
-    return runtimeSend({ type: 'sidesavant:tab-read', payload: { tabId, maxChars } }, CONTEXT_WAIT_MS);
+  function readTab(tabId, maxChars, metaOnly) {
+    return runtimeSend({
+      type: 'sidesavant:tab-read',
+      payload: { tabId, maxChars, metaOnly: Boolean(metaOnly) },
+    }, CONTEXT_WAIT_MS);
   }
 
   async function mapLimit(items, limit, worker) {
@@ -4401,7 +4404,7 @@
     box.addEventListener('change', () => {
       tab.checked = box.checked;
       // The user's pick outranks the background queue.
-      if (box.checked && tab.status === 'checking') void probeTab(tab, 1);
+      if (box.checked && tab.status === 'checking') void probeTab(tab);
       updateStackAdd();
       updateSelectAll();
     });
@@ -4551,7 +4554,7 @@
   }
 
   async function probeInBackground(stale, seq) {
-    await mapLimit(stale, 4, (tab) => probeTab(tab, 1));
+    await mapLimit(stale, 4, (tab) => probeTab(tab));
     if (seq !== stackRefreshSeq) return;
     if (!stackListStale) state.stackTabsAt = Date.now();
     afterProbe();
@@ -4575,12 +4578,13 @@
   }
 
   // Probe one tab and fold the result into the row, the cache and the render.
-  async function probeTab(tab, maxChars = 1) {
+  // Only metadata is used, so the content script does not walk the page.
+  async function probeTab(tab) {
     if (tab.probing) return null;
     tab.probing = true;
     tab.status = 'reading';
     updateTabRow(tab);
-    const reply = await readTab(tab.tabId, maxChars);
+    const reply = await readTab(tab.tabId, 1, true);
     if (reply && reply.ok && reply.meta) {
       tab.available = true;
       tab.status = 'ready';
@@ -4719,7 +4723,7 @@
     await mapLimit(targets, 4, async (tab) => {
       for (let i = 0; i < 20; i++) {
         await sleep(700);
-        const reply = await readTab(tab.tabId, 1);
+        const reply = await readTab(tab.tabId, 1, true);
         if (reply && reply.ok && reply.meta) {
           tab.available = true;
           tab.status = 'ready';
@@ -4773,7 +4777,7 @@
       updateTabRow(tab);
       const reply = await runtimeSend({ type: 'sidesavant:tab-inject', payload: { tabId: tab.tabId } }, CONTEXT_WAIT_MS);
       if (reply && reply.ok) {
-        const probe = await probeTab(tab, 1);
+        const probe = await probeTab(tab);
         if (probe && probe.ok) loaded += 1;
       } else {
         tab.available = false;
@@ -4859,7 +4863,7 @@
     tab.status = 'checking';
     updateTabRow(tab);
     if (injectableUrl(tab.url)) await injectTabs([tab]);
-    else await probeTab(tab, 1);
+    else await probeTab(tab);
   }
 
   // Wakes the in-flight reads so the batch can report as soon as the user

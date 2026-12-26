@@ -1906,6 +1906,15 @@
         await finishCatalog(finalRun, 'stopped');
         return;
       }
+      // A pause can last longer than CATALOG_RESUME_MAX_MS. Refresh the
+      // checkpoint timestamp right before leaving so the next page load does
+      // not mistake an explicit resume for a stale run.
+      try {
+        await writeCatalogRun(finalRun);
+      } catch (_) {
+        await finishCatalog(finalRun, 'storage');
+        return;
+      }
       location.href = finalRun.nextUrl || next;
     } catch (_) {
       const latest = await readCatalogRun();
@@ -1938,7 +1947,10 @@
       const stamp = await ensureSessionId();
       const foreign = Boolean(run.sessionId && stamp && run.sessionId !== stamp);
       const updatedAt = Number(run.updatedAt) || Number(run.startedAt) || 0;
-      if (foreign || !updatedAt || Date.now() - updatedAt > CATALOG_RESUME_MAX_MS) {
+      const pauseRecord = tabId != null ? await localGet(CATALOG_PAUSE_KEY + tabId) : null;
+      const paused = Boolean(pauseRecord && (!pauseRecord.runId || pauseRecord.runId === run.runId));
+      const stale = !updatedAt || Date.now() - updatedAt > CATALOG_RESUME_MAX_MS;
+      if (foreign || (stale && !paused)) {
         // A new harvest can start in this reused tab while the page loads:
         // only close out the record that was actually judged.
         const latest = await readCatalogRun();
@@ -1954,6 +1966,18 @@
         }
         if (tabId != null) await localRemove(CATALOG_STOP_KEY + tabId);
         return;
+      }
+      // A deliberately paused run can outlive the resume window, and its tab
+      // may reload while paused. Refresh its timestamp and let catalogHarvest
+      // wait for the user's resume instead of marking it stale.
+      if (stale && paused) {
+        const latest = await readCatalogRun();
+        if (!latest || latest.runId !== run.runId) return;
+        try {
+          await writeCatalogRun(latest);
+        } catch (_) {
+          /* catalogHarvest will re-check the record */
+        }
       }
       // The harvest runs in its own tab and the panel showing progress lives in
       // another one: do not open a panel here, just continue across navigation.
@@ -2130,9 +2154,22 @@
   }
 
   function show() {
-    // A host that exists but is no longer in the document was removed by a
-    // newer extension context. Do not rebuild it from this stale one.
-    if (host && !host.isConnected) return;
+    // A host that exists but is no longer in the document was removed either by
+    // the page or by a newer extension context. Only rebuild it when this
+    // context still owns the page.
+    if (host && !host.isConnected) {
+      const newerContext = window.__sideSavant
+        && window.__sideSavant.toggle
+        && window.__sideSavant.toggle !== toggle;
+      if (!alive() || newerContext) return;
+      host = null;
+      shadow = null;
+      frame = null;
+      wrap = null;
+      open = false;
+      panelReady = false;
+      pendingPrompts.length = 0;
+    }
     hidePicker();
     if (!host) buildPanel();
     open = true;
@@ -2157,6 +2194,7 @@
     const now = Date.now();
     if (now - lastToggleAt < 400) return;
     lastToggleAt = now;
+    if (open && host && !host.isConnected) open = false;
     if (open) hide();
     else show();
   }
@@ -2538,12 +2576,16 @@
       }
       // The background fans out to every tab for the Stack's multi-tab
       // sources. Answer with the same payload page:context uses, budgeted to
-      // the per-source ceiling.
+      // the per-source ceiling; metaOnly probes skip the page walk entirely.
       if (message.type === 'sidesavant:collect-page') {
         try {
-          const asked = message.payload && message.payload.maxChars;
-          const payload = contextPayload(true, stackMaxChars(asked));
-          sendResponse({ meta: payload.meta, text: payload.text, stats: payload.stats });
+          const request = message.payload || {};
+          if (request.metaOnly) {
+            sendResponse({ meta: meta(), text: '', stats: null });
+          } else {
+            const payload = contextPayload(true, stackMaxChars(request.maxChars));
+            sendResponse({ meta: payload.meta, text: payload.text, stats: payload.stats });
+          }
         } catch (_) {
           sendResponse({ meta: meta(), text: '', stats: null });
         }

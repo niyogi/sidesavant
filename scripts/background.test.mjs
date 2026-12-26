@@ -68,6 +68,7 @@ function storageArea(name) {
 
 const removedListeners = [];
 const storageChangedListeners = [];
+const messageListeners = [];
 globalThis.chrome = {
   runtime: {
     id: 'testid',
@@ -75,7 +76,7 @@ globalThis.chrome = {
     getURL: (relative) => 'chrome-extension://testid/' + relative,
     setUninstallURL: () => {},
     onInstalled: { addListener() {} },
-    onMessage: { addListener() {} },
+    onMessage: { addListener(fn) { messageListeners.push(fn); } },
   },
   storage: {
     local: storageArea('local'),
@@ -162,4 +163,53 @@ await waitFor(
 assert.equal(mem.local['sidesavant:catalog:77'].pages[0].text, 'hello');
 console.log('  ok  harvest cleanup keeps the catalog record for the panel');
 
-console.log('\n3 background tests passed.');
+// 4. Resuming a paused harvest refreshes updatedAt before waking the content
+// script, so a pause longer than CATALOG_RESUME_MAX_MS is not marked stale.
+mem.session['sidesavant:harvest-tabs'] = {
+  ...(mem.session['sidesavant:harvest-tabs'] || {}),
+  '88': { runId: 'pr1', at: Date.now() },
+};
+const oldAt = Date.now() - 6 * 60 * 1000;
+mem.local['sidesavant:catalog:88'] = {
+  runId: 'pr1',
+  sessionId: 'sess-race',
+  status: 'running',
+  nextUrl: 'https://x/2',
+  updatedAt: oldAt,
+};
+mem.local['sidesavant:catalog-pause:88'] = { runId: 'pr1', at: oldAt };
+let resumeResponse = null;
+for (const listener of messageListeners) {
+  listener(
+    { type: 'sidesavant:harvest-pause', payload: { tabId: 88, paused: false } },
+    { id: 'testid', url: 'chrome-extension://testid/panel/panel.html' },
+    (value) => { resumeResponse = value; }
+  );
+}
+await waitFor(() => resumeResponse && resumeResponse.ok === true, 'harvest resume');
+assert.ok(mem.local['sidesavant:catalog:88'].updatedAt > oldAt);
+assert.equal('sidesavant:catalog-pause:88' in mem.local, false);
+console.log('  ok  resuming a paused harvest refreshes the run timestamp');
+
+// 5. Metadata-only probes forward metaOnly to the content script.
+let probeMessage = null;
+globalThis.chrome.tabs.sendMessage = async (tabId, message) => {
+  probeMessage = { tabId, message };
+  return { meta: { url: 'https://x/1', title: 'Title', domain: 'x' }, text: '', stats: null };
+};
+let probeResponse = null;
+for (const listener of messageListeners) {
+  listener(
+    { type: 'sidesavant:tab-read', payload: { tabId: 5, maxChars: 1, metaOnly: true } },
+    { id: 'testid', url: 'chrome-extension://testid/panel/panel.html' },
+    (value) => { probeResponse = value; }
+  );
+}
+await waitFor(() => probeResponse && probeResponse.ok === true, 'metadata-only probe');
+assert.equal(probeMessage.tabId, 5);
+assert.equal(probeMessage.message.type, 'sidesavant:collect-page');
+assert.equal(probeMessage.message.payload.metaOnly, true);
+assert.equal(probeResponse.text, '');
+console.log('  ok  metadata-only tab probes forward metaOnly without extraction');
+
+console.log('\n5 background tests passed.');

@@ -77,12 +77,12 @@ async function injectContent(tabId) {
 // (chrome://, the Web Store, the PDF viewer, file:// without file access) makes
 // sendMessage reject with a lastError; the panel turns that into a permission
 // or injection offer. One tab failing never affects another.
-async function collectPage(tabId, maxChars) {
+async function collectPage(tabId, maxChars, metaOnly) {
   let reply;
   try {
     reply = await chrome.tabs.sendMessage(tabId, {
       type: 'sidesavant:collect-page',
-      payload: { maxChars },
+      payload: { maxChars, metaOnly: Boolean(metaOnly) },
     });
   } catch (error) {
     void chrome.runtime.lastError;
@@ -652,6 +652,26 @@ async function forceStopRun(tabId, runId, reason = 'stopped') {
   }
 }
 
+// Refresh a running harvest's updatedAt without clobbering a newer page write
+// from the harvest tab (compare-and-retry, like forceStopRun).
+async function touchRun(tabId, runId) {
+  const key = CATALOG_KEY + tabId;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const run = await localGet(key);
+    if (!run || run.status !== 'running') return;
+    if (runId && run.runId !== runId) return;
+    const seenAt = Number(run.updatedAt) || 0;
+    await sleep(20);
+    const current = await localGet(key);
+    if (!current || current.status !== 'running') return;
+    if (runId && current.runId !== runId) return;
+    if ((Number(current.updatedAt) || 0) !== seenAt) continue;
+    current.updatedAt = Date.now();
+    await localSet(key, current);
+    return;
+  }
+}
+
 async function pauseHarvest(payload) {
   const tabId = await findHarvestTab(payload);
   if (tabId == null) return { ok: false, error: 'no-run' };
@@ -661,6 +681,9 @@ async function pauseHarvest(payload) {
   if (paused) {
     await localSet(CATALOG_PAUSE_KEY + tabId, { runId: String(request.runId || ''), at: Date.now() });
   } else {
+    // Refresh the run timestamp before waking the paused content script so a
+    // pause longer than CATALOG_RESUME_MAX_MS is still a valid resume.
+    await touchRun(tabId, String(request.runId || ''));
     await localRemove(CATALOG_PAUSE_KEY + tabId);
   }
   return { ok: true, tabId, paused };
@@ -821,7 +844,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
     const maxChars = Number(payload.maxChars) > 0 ? Number(payload.maxChars) : undefined;
-    collectPage(tabId, maxChars)
+    collectPage(tabId, maxChars, Boolean(payload.metaOnly))
       .then((result) => sendResponse(result))
       .catch(() => sendResponse({ ok: false, tabId, error: 'no-reply' }));
     return true;

@@ -104,10 +104,10 @@ Panel ↔ background via `chrome.runtime.sendMessage`:
 | Type | Request | Response |
 | --- | --- | --- |
 | `sidesavant:tabs-list` | `{}` | `{ tabs: [{ tabId, windowId, active, index }] }` (no url/title without the `tabs` permission) |
-| `sidesavant:tab-read` | `{ tabId, maxChars }` | `{ ok, tabId, meta: { url, title, domain }, text, stats, error }` |
+| `sidesavant:tab-read` | `{ tabId, maxChars, metaOnly? }` | `{ ok, tabId, meta: { url, title, domain }, text, stats, error }` |
 
-`sidesavant:tab-read` calls `chrome.tabs.sendMessage(tabId, { type: 'sidesavant:collect-page', payload: { maxChars } })`.
-The content script answers `{ meta, text, stats }` from `contextPayload()`.
+`sidesavant:tab-read` calls `chrome.tabs.sendMessage(tabId, { type: 'sidesavant:collect-page', payload: { maxChars, metaOnly } })`.
+The content script answers `{ meta, text, stats }` from `contextPayload()`; when `metaOnly` is true it returns `{ meta, text: '', stats: null }` without walking the page.
 On `chrome.runtime.lastError` the response is `{ ok: false, error: 'no-access' }`
 and the panel may offer a permission grant (below).
 
@@ -184,10 +184,13 @@ run = { runId, mode, status: 'running'|'stopped'|'done'|'error', origin, startUr
         startedAt, updatedAt, reason }
 ```
 
-Stop flag: `sidesavant:catalog-stop:<tabId>`. Guards: same origin only, 25
-pages default / 100 hard, 4 MB, 10 minutes, canonical-URL plus content-hash
-dedupe, deny-list (`logout|delete|checkout|pay|cart|admin`), pause while the tab
-is hidden, stop on origin or login redirect.
+Stop flag: `sidesavant:catalog-stop:<tabId>`. Pausing writes only
+`sidesavant:catalog-pause:<tabId>`; resuming refreshes the run's `updatedAt`
+before waking the paused content script, so a pause longer than
+`CATALOG_RESUME_MAX_MS` (5 minutes) is not mistaken for a stale run. Guards:
+same origin only, 25 pages default / 100 hard, 4 MB, 10 minutes, canonical-URL
+plus content-hash dedupe, deny-list (`logout|delete|checkout|pay|cart|admin`),
+pause while the tab is hidden, stop on origin or login redirect.
 
 ## Privacy and security invariants
 
