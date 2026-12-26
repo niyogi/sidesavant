@@ -359,6 +359,10 @@
     return Boolean(task) || running;
   }
 
+  function isRunning() {
+    return Boolean(running || (task && ['running', 'navigating'].includes(task.status)));
+  }
+
   function isBusy() {
     return running || Boolean(task && ['running', 'navigating', 'waiting', 'confirm'].includes(task.status));
   }
@@ -613,7 +617,11 @@
     // valueRef), so the select value travels in the payload.
     if (action.kind === 'type' && action.value) {
       valueRef = 'v' + newId();
-      const staged = await localSet('sidesavant:actvalue:' + valueRef, { value: action.value, at: Date.now() });
+      const staged = await localSet('sidesavant:actvalue:' + valueRef, {
+        value: action.value,
+        at: Date.now(),
+        tabId: bridge && bridge.tabId != null ? String(bridge.tabId) : '',
+      });
       if (!staged) {
         task.status = 'paused';
         agentStatus = 'Could not stage the text securely.';
@@ -1320,6 +1328,7 @@
     stop,
     restore,
     isActive,
+    isRunning,
     isBusy,
   };
 })();

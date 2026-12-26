@@ -6549,6 +6549,13 @@
     if (!key) showNotice('Add your SubQ API key to start.', 'Add key', () => openSettings(true));
     autosize();
     if (window.SideSavantAgent) await window.SideSavantAgent.restore();
+    // restore() can auto-resume a recent task; do not keep it running if the
+    // tab became hidden while the panel was booting.
+    if (document.hidden && window.SideSavantAgent
+      && typeof window.SideSavantAgent.isRunning === 'function'
+      && window.SideSavantAgent.isRunning()) {
+      window.SideSavantAgent.pause();
+    }
     await ensureContext();
     // A harvest runs in its own tab and survives this panel's navigation, so
     // a remounted panel finds the live run in storage instead of asking the
@@ -6558,6 +6565,16 @@
   }
 
   configureAgent();
+  // Switching tabs must pause an agent that is mid-task, not let it keep
+  // clicking and typing in a page the user has left. The panel's own hide path
+  // already pauses through host:hidden; this covers background tabs.
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return;
+    if (window.SideSavantAgent && typeof window.SideSavantAgent.isRunning === 'function'
+      && window.SideSavantAgent.isRunning()) {
+      window.SideSavantAgent.pause();
+    }
+  });
   // Start from the stored size before the first render of the panel content;
   // panel.html already carries data-text-size="m" for the initial paint.
   void loadTextSize();

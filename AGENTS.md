@@ -76,7 +76,8 @@ server.
   boot-time token check), `sidesavant:task:<tabId>` (the live browser-use
   task), `sidesavant:catalog:<tabId>` / `sidesavant:catalog-stop:<tabId>`
   (the harvest run record and its stop flag), `sidesavant:actvalue:<ref>` (a
-  typed value in transit, deleted on read), `sidesavant:contextBudget` (the
+  typed value in transit, deleted on read, checked against a 60 s expiry on
+  read/restore, and pruned by background boot/tab-close sweeps), `sidesavant:contextBudget` (the
   Stack budget), `sidesavant:stackCalloutSeen` (the first-run Stack callout
   was dismissed), and the preference keys `sidesavant:autoHideAds`,
   `sidesavant:autoLegalSummary`, `sidesavant:excludedDomains`,
@@ -86,7 +87,8 @@ server.
   `sidesavant:stack:<tabId>` (the Stack manifest; text lives in IndexedDB),
   `sidesavant:epoch` (sweeps old IndexedDB records after a restart),
   `sidesavant:harvestSeen:<tabId>` (the harvest watermark)
-- `background.js` removes the per-tab keys on `tabs.onRemoved`. An older
+- `background.js` removes the per-tab keys on `tabs.onRemoved` and sweeps
+  orphaned per-tab keys and expired staged values on worker boot. An older
   build's `sidesavant:profile` key is deleted on boot; question answers are no
   longer saved.
 

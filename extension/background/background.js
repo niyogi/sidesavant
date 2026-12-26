@@ -938,6 +938,7 @@ async function cleanupClosedTab(tabId) {
       'sidesavant:chat:' + tabId,
       'sidesavant:draft:' + tabId,
       'sidesavant:stack:' + tabId,
+      'sidesavant:harvestSeen:' + tabId,
     ]).catch(() => {});
   } catch (_) {
     /* storage went away */
@@ -974,6 +975,7 @@ async function cleanupClosedTab(tabId) {
   } catch (_) {
     /* storage went away */
   }
+  await pruneStagedValues(tabId);
   await releaseOwnedRuns(tabId);
   void purgeStackDocuments(tabId);
 }
@@ -996,12 +998,15 @@ const PER_TAB_PREFIXES = [
   'sidesavant:attachments:',
   'sidesavant:mount:',
   'sidesavant:task:',
+  'sidesavant:harvestSeen:',
   'sidesavant:catalog:',
   'sidesavant:catalog-stop:',
   'sidesavant:catalog-pause:',
 ];
 const CATALOG_PREFIXES = ['sidesavant:catalog:', 'sidesavant:catalog-stop:', 'sidesavant:catalog-pause:'];
 const CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const ACTVALUE_PREFIX = 'sidesavant:actvalue:';
+const ACTVALUE_MAX_AGE_MS = 60 * 1000;
 
 function perTabKey(key) {
   for (const prefix of PER_TAB_PREFIXES) {
@@ -1025,7 +1030,22 @@ function recordTime(value) {
   return Number(value.updatedAt) || Number(value.startedAt) || Number(value.at) || 0;
 }
 
+async function pruneStagedValues(closedTabId) {
+  const all = await localAll();
+  const now = Date.now();
+  const stale = [];
+  for (const [key, value] of Object.entries(all || {})) {
+    if (!key.startsWith(ACTVALUE_PREFIX)) continue;
+    const at = Number(value && value.at) || 0;
+    const owner = value && value.tabId != null ? String(value.tabId) : '';
+    const ownerClosed = closedTabId != null && owner && owner === String(closedTabId);
+    if (ownerClosed || !at || now - at > ACTVALUE_MAX_AGE_MS) stale.push(key);
+  }
+  if (stale.length) await localRemove(stale);
+}
+
 async function sweepPerTabKeys() {
+  await pruneStagedValues();
   let live;
   try {
     const tabs = await chrome.tabs.query({});

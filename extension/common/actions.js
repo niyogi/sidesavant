@@ -108,6 +108,16 @@
       .slice(0, max);
   }
 
+  // Values that are typed into a page (or matched against an option label)
+  // keep newlines, tabs, and internal spacing. Only control/bidi characters
+  // are neutralized and the length is capped.
+  function cleanValue(value, max = 4000) {
+    return String(value == null ? '' : value)
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e]/g, ' ')
+      .slice(0, max);
+  }
+
   function jsonQuote(value, max = 180) {
     return JSON.stringify(clean(value, max));
   }
@@ -199,7 +209,7 @@
       kind,
       intent: clean(raw.intent, 180) || kind,
       target: clean(raw.target, 220),
-      value: clean(raw.value, 4000),
+      value: cleanValue(raw.value, 4000),
       url: clean(raw.url, 500),
       question: clean(raw.question, 240),
       reason: clean(raw.reason, 240),
@@ -336,6 +346,7 @@
     KINDS,
     ELEMENT_KINDS,
     clean,
+    cleanValue,
     jsonQuote,
     shortUrl,
     firstJsonObject,

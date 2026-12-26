@@ -176,6 +176,25 @@ test('normalizes Snap risk verdicts and fails closed on unknown values', () => {
   assert.deepEqual(A.normalizeRisk(2), { risk: null, riskKnown: false, risky: true });
 });
 
+test('preserves whitespace and newlines in planner action values', () => {
+  const value = 'line 1\n\tline 2\n\nline 4  with  spaces';
+  const result = A.parsePlan(JSON.stringify({
+    plan: ['fill the note'],
+    action: {
+      kind: 'type', intent: 'write note', target: 'comment box', value,
+      url: '', question: '', fields: [], reason: '',
+    },
+  }));
+  assert.equal(result.ok, true);
+  assert.equal(result.action.value, value);
+  assert.equal(A.cleanValue('a\r\nb'), 'a\nb');
+  assert.equal(A.cleanValue('  keep  spaces  '), '  keep  spaces  ');
+  assert.equal(A.cleanValue('a\u202eb', 4000), 'a b');
+  assert.equal(A.cleanValue('x'.repeat(5000)).length, 4000);
+  // Single-line planner fields still collapse whitespace.
+  assert.equal(A.clean('  two  lines\nhere '), 'two lines here');
+});
+
 test('normalizes domains and matches subdomains', () => {
   assert.equal(P.normalizeDomain('https://www.Example.com/terms?x=1'), 'example.com');
   assert.equal(P.normalizeDomain('example.com:8080'), 'example.com');

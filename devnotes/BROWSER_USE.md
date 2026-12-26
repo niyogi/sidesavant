@@ -149,7 +149,8 @@ Key points:
   later step. This is what lets a multi-page fact-finding task stop revisiting
   the same page.
 - **Cleanup:** done/failed/discarded tasks remove the key; tab close removes it
-  in `background.js`.
+  in `background.js`. Switching away from the tab pauses a running or navigating
+  task through `visibilitychange` in `panel.js`, just like closing the panel.
 
 ## Progressive details and memory
 
@@ -184,7 +185,7 @@ navigation.
 | Key | Area | Contents |
 | --- | --- | --- |
 | `sidesavant:task:<tabId>` | local | live task record: goal, step summaries, origin+path URLs, no action values and no snapshots |
-| `sidesavant:actvalue:<ref>` | local | a typed value in transit from panel to executor; deleted on read, 60 s expiry |
+| `sidesavant:actvalue:<ref>` | local | a typed value in transit from panel to executor; deleted on read, rejected after 60 s on read/restore, and pruned by background boot/tab-close sweeps |
 | existing chat/history keys | local/session | the final `Act: …` turn is recorded like any other conversation |
 
 An older build stored question answers in `sidesavant:profile`; the panel
