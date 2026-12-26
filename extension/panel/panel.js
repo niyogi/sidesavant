@@ -2861,6 +2861,7 @@
       return;
     }
     const draftAtStart = els.input.value;
+    const originConversationId = state.conversationId;
     // Only a send that explicitly came from the composer may consume the draft
     // and its attachment tray. Quick actions and suggested replies send their
     // own text and must leave what the user was typing untouched, even when the
@@ -2876,7 +2877,7 @@
     if (commandUrls) {
       state.sending = true;
       try {
-        await runStackCommand(text, commandUrls, fromComposer);
+        await runStackCommand(text, commandUrls, fromComposer, originConversationId);
       } finally {
         state.sending = false;
       }
@@ -2892,6 +2893,7 @@
         state.detecting = false;
         updateSendState();
       }
+      if (state.conversationId !== originConversationId) return;
       if (acts) {
         const started = await window.SideSavantAgent.start(text);
         if (!started) return;
@@ -2907,11 +2909,13 @@
     state.sending = true;
     try {
       if (!(await ensureKey())) return;
+      if (state.conversationId !== originConversationId) return;
 
       // An excluded page is not fetched for the send at all, so a slow or
       // unresponsive page cannot delay the reply or produce an error.
       if (!state.excludePage) {
         const page = await ensureContext();
+        if (state.conversationId !== originConversationId) return;
         addContextMessage(page);
       }
       syncStackMessage();
@@ -3079,9 +3083,11 @@
       } else {
         if (full.trim() && stream) {
           const settled = stream.finish(full);
-          const message = { role: 'assistant', text: settled.text, at: Date.now() };
-          if (settled.suggestions.length) message.suggestions = settled.suggestions;
-          state.messages.push(message);
+          if (state.conversationId === convoId) {
+            const message = { role: 'assistant', text: settled.text, at: Date.now() };
+            if (settled.suggestions.length) message.suggestions = settled.suggestions;
+            state.messages.push(message);
+          }
         } else if (stream) {
           stream.remove();
         }
@@ -4100,7 +4106,7 @@
     return urls.map((url) => url.replace(/[.,;:!?)]+$/, ''));
   }
 
-  async function runStackCommand(text, urls, fromComposer) {
+  async function runStackCommand(text, urls, fromComposer, originConversationId) {
     hideEmpty();
     if (fromComposer && els.input.value.trim() === text) {
       els.input.value = '';
@@ -4115,6 +4121,9 @@
       if (result.ok) added.push(result);
       else failed.push({ url, error: result.error || 'Could not add it.' });
     }
+    // The links still join the Stack, but an abandoned conversation does not
+    // get a notice for them.
+    if (originConversationId != null && state.conversationId !== originConversationId) return;
     const lines = [];
     if (added.length) {
       lines.push('Added ' + added.length + ' source' + (added.length === 1 ? '' : 's') + ' to the Stack: '

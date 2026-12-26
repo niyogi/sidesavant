@@ -964,6 +964,7 @@
         return { ok: false, error: 'new-tab', href: el.href, message: 'That link opens a new tab; I can go there directly instead.' };
       }
       const before = location.href;
+      const beforeChecked = typeof el.checked === 'boolean' ? el.checked : null;
       let mutations = 0;
       const observer = new MutationObserver((records) => { mutations += records.length; });
       try { observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true }); } catch (_) { /* noop */ }
@@ -971,7 +972,8 @@
       el.click();
       await sleep(420);
       try { observer.disconnect(); } catch (_) { /* noop */ }
-      if (!mutations && location.href === before) {
+      const toggled = beforeChecked !== null && el.checked !== beforeChecked;
+      if (!mutations && !toggled && location.href === before) {
         // Some sites listen for the pointer sequence, not the click event.
         try {
           const opts = { bubbles: true, cancelable: true, view: window };
@@ -982,7 +984,10 @@
         } catch (_) { /* noop */ }
         await sleep(180);
       }
-      return { ok: true, changed: mutations > 0 || location.href !== before, url: location.href };
+      const changed = mutations > 0
+        || location.href !== before
+        || (beforeChecked !== null && el.checked !== beforeChecked);
+      return { ok: true, changed, url: location.href };
     }
 
     if (kind === 'type') {

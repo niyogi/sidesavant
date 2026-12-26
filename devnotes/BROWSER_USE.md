@@ -99,9 +99,10 @@ and `scroll`. Before touching the node it checks the snapshot id, connection,
 visibility, and fingerprint. It highlights the target (closed-shadow ring plus
 label) and scrolls it into view.
 
-- `click` - native `click()`, then a 420 ms mutation window; a pointer sequence
-  is tried only if nothing changed. `target="_blank"` links are refused so the
-  task stays in its tab.
+- `click` - native `click()`, then a 420 ms mutation window. A native checkbox
+  or radio `checked` transition also counts as a change. A pointer sequence is
+  tried only if nothing changed. `target="_blank"` links are refused so the task
+  stays in its tab.
 - `type` - native value setter plus `input`/`change` (React-friendly);
   contenteditable uses `insertText`. Password/card fields require the panel to
   mark the action sensitive-allowed.
