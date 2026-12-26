@@ -67,6 +67,7 @@ function storageArea(name) {
 }
 
 const removedListeners = [];
+const storageChangedListeners = [];
 globalThis.chrome = {
   runtime: {
     id: 'testid',
@@ -79,13 +80,14 @@ globalThis.chrome = {
   storage: {
     local: storageArea('local'),
     session: storageArea('session'),
-    onChanged: { addListener() {} },
+    onChanged: { addListener(fn) { storageChangedListeners.push(fn); } },
   },
   action: { onClicked: { addListener() {} } },
   commands: { onCommand: { addListener() {} } },
   tabs: {
     query: async () => [{ id: 1 }],
     onRemoved: { addListener(fn) { removedListeners.push(fn); } },
+    remove: async () => { throw new Error('No tab with id'); },
     create: async () => ({}),
     get: async () => ({}),
     sendMessage: async () => ({}),
@@ -132,4 +134,32 @@ assert.equal('sidesavant:actvalue:fresh' in mem.local, true);
 assert.equal('sidesavant:harvestSeen:99' in mem.session, true);
 console.log('  ok  tab close removes staged values and harvest watermark for that tab only');
 
-console.log('\n2 background tests passed.');
+// 3. A closeHarvestTab call that loses the race with tabs.onRemoved must leave
+// the harvest-tabs entry for cleanup, so the catalog record (and its page text)
+// survives for the panel to reconcile.
+mem.session['sidesavant:session'] = 'sess-race';
+mem.session['sidesavant:harvest-tabs'] = { '77': { runId: 'hr1', at: Date.now() } };
+mem.local['sidesavant:catalog:77'] = {
+  runId: 'hr1',
+  sessionId: 'sess-race',
+  status: 'stopped',
+  reason: 'stopped',
+  nextUrl: '',
+  ownerTab: 77,
+  pages: [{ url: 'https://x/1', title: 'One', text: 'hello', chars: 5, hash: 'h1' }],
+  updatedAt: Date.now(),
+};
+for (const listener of storageChangedListeners) {
+  listener({ 'sidesavant:catalog:77': { newValue: mem.local['sidesavant:catalog:77'] } }, 'local');
+}
+await new Promise((resolve) => setTimeout(resolve, 50));
+assert.equal(Boolean(mem.session['sidesavant:harvest-tabs']['77']), true);
+for (const listener of removedListeners) listener(77);
+await waitFor(
+  () => !(mem.session['sidesavant:harvest-tabs'] && mem.session['sidesavant:harvest-tabs']['77']),
+  'harvest tab cleanup'
+);
+assert.equal(mem.local['sidesavant:catalog:77'].pages[0].text, 'hello');
+console.log('  ok  harvest cleanup keeps the catalog record for the panel');
+
+console.log('\n3 background tests passed.');

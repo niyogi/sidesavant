@@ -26,7 +26,7 @@ that was scored, and refused if that node changed.
 
 - `snapshotId` - `a1`, `a2`, … one per scan; actions are refused against an old id.
 - `meta` - URL, title, hostname, h1.
-- `digest` - up to 1,600 characters of visible page text for planning.
+- `digest` - up to 4,000 characters from `pageDigest()`; the planner prompt uses the first 1,600. It skips script/style/SVG/canvas, textarea, select/option, and contenteditable regions so field contents never reach the planner.
 - `elements` - up to 120 descriptors, in-viewport and in-dialog first.
 - `truncated`.
 

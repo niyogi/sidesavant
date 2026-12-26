@@ -431,110 +431,14 @@
   // prose: held out of the transcript while it streams, parsed when the reply
   // settles, and never sent back to the model.
 
-  const SUGGESTIONS_OPEN = '<suggestions>';
-  const SUGGESTIONS_MAX = 4;
+  const Protocol = window.SideSavantProtocol;
+  const SUGGESTIONS_MAX = Protocol.SUGGESTIONS_MAX;
   const SUGGESTIONS_STATE_CHARS = 2000;
   const SUGGESTIONS_TIMEOUT_MS = 15000;
-  // Tool calls are the same kind of protocol block: held out of the
-  // transcript while streaming, parsed when the reply settles, and never
-  // shown as prose.
-  const TOOL_CALL_OPEN = '<tool_call>';
-
-  function parseSuggestions(text) {
-    const raw = String(text == null ? '' : text);
-    const pattern = /<suggestions>([\s\S]*?)<\/suggestions>/gi;
-    let match;
-    let last = null;
-    while ((match = pattern.exec(raw))) last = match;
-    if (!last) {
-      // A cut-off answer can end mid-block. Keep the prose, drop the marker.
-      return { text: visibleStreamText(raw).trim(), suggestions: [] };
-    }
-    const suggestions = last[1]
-      .split(/\r?\n/)
-      .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())
-      .filter(Boolean)
-      .filter((item, index, list) => list.indexOf(item) === index)
-      .slice(0, SUGGESTIONS_MAX);
-    const prose = raw.replace(/<suggestions>[\s\S]*?<\/suggestions>/gi, '').trim();
-    return { text: prose, suggestions: suggestions.length >= 2 ? suggestions : [] };
-  }
-
-  function stripSuggestionBlocks(text) {
-    return String(text == null ? '' : text)
-      .replace(/<suggestions>[\s\S]*?<\/suggestions>/gi, '')
-      .trim();
-  }
-
-  // While the answer streams, hold back a protocol block and any tail that
-  // could still become its opening tag, so it never flashes in the transcript.
-  function hideProtocolBlock(text, marker) {
-    const lower = text.toLowerCase();
-    const at = lower.indexOf(marker);
-    if (at >= 0) return text.slice(0, at);
-    const max = Math.min(text.length, marker.length - 1);
-    for (let length = max; length > 0; length -= 1) {
-      if (marker.startsWith(lower.slice(-length))) {
-        return text.slice(0, text.length - length);
-      }
-    }
-    return text;
-  }
-
-  function visibleStreamText(raw) {
-    let text = String(raw == null ? '' : raw);
-    text = hideProtocolBlock(text, SUGGESTIONS_OPEN);
-    text = hideProtocolBlock(text, TOOL_CALL_OPEN);
-    return text;
-  }
-
-  // Tolerant tool-call reader. The model is told to end with
-  // <tool_call>{"server":"…","name":"…","arguments":{…}}</tool_call>, but a
-  // fenced, chatty, or cut-off block should still be understood (or reported
-  // as malformed) without leaking into the transcript.
-  function parseToolCall(text) {
-    const raw = String(text == null ? '' : text);
-    const open = raw.match(/<tool_call>/i);
-    if (!open) return { text: raw, call: null, malformed: '', more: false };
-    const rest = raw.slice(open.index + open[0].length);
-    const close = rest.match(/<\/tool_call>/i);
-    const body = close ? rest.slice(0, close.index) : rest;
-    const after = close ? rest.slice(close.index + close[0].length) : '';
-    const more = /<tool_call>/i.test(after);
-    // A second block is never run (one call per reply keeps confirmation and
-    // results unambiguous); it is removed from the prose and reported.
-    const prose = (raw.slice(0, open.index) + after.replace(/<tool_call>[\s\S]*?(<\/tool_call>|$)/gi, '')).trim();
-    const call = parseToolCallJson(body);
-    return { text: prose, call, malformed: call ? '' : body.trim().slice(0, 2000), more };
-  }
-
-  function parseToolCallJson(body) {
-    let text = String(body == null ? '' : body).trim();
-    if (!text) return null;
-    text = text.replace(/^```[a-z]*\s*/i, '').replace(/```\s*$/, '').trim();
-    const read = (value) => {
-      try {
-        const data = JSON.parse(value);
-        return data && typeof data === 'object' && !Array.isArray(data) ? data : null;
-      } catch (_) {
-        return null;
-      }
-    };
-    let data = read(text);
-    if (!data) {
-      // Prose around the object: try the widest brace pair.
-      const from = text.indexOf('{');
-      const to = text.lastIndexOf('}');
-      if (from >= 0 && to > from) data = read(text.slice(from, to + 1));
-    }
-    if (!data) return null;
-    const server = typeof data.server === 'string' ? data.server.trim() : '';
-    const name = typeof data.name === 'string' ? data.name.trim() : '';
-    if (!server || !name) return null;
-    const rawArgs = data.arguments != null ? data.arguments : data.args;
-    if (rawArgs != null && (typeof rawArgs !== 'object' || Array.isArray(rawArgs))) return null;
-    return { server, name, arguments: rawArgs || {} };
-  }
+  const parseSuggestions = Protocol.parseSuggestions;
+  const stripSuggestionBlocks = Protocol.stripSuggestionBlocks;
+  const visibleStreamText = Protocol.visibleStreamText;
+  const parseToolCall = Protocol.parseToolCall;
 
   function renderSuggestionChips(container, suggestions) {
     const items = (Array.isArray(suggestions) ? suggestions : [])

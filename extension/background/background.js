@@ -483,8 +483,9 @@ async function closeHarvestTab(tabId) {
     await chrome.tabs.remove(tabId);
     return true;
   } catch (_) {
-    // Already gone (onRemoved may have taken the entry first).
-    await takeHarvestTab(tabId);
+    // The tab is already gone. Leave the harvest-tabs entry for the
+    // tabs.onRemoved cleanup so it can still recognize this run and keep its
+    // catalog record for the panel to consume.
     return false;
   }
 }
@@ -932,7 +933,13 @@ async function releaseOwnedRuns(ownerTabId) {
 }
 
 async function cleanupClosedTab(tabId) {
-  const harvest = await takeHarvestTab(tabId);
+  let harvest = await takeHarvestTab(tabId);
+  if (!harvest) {
+    // A finished harvest tab whose map entry was already dropped still has
+    // its run record for the panel; only the current session's record is kept.
+    const run = await localGet(CATALOG_KEY + tabId);
+    if (run && (await runIsCurrent(tabId, run))) harvest = { runId: run.runId };
+  }
   try {
     chrome.storage.session.remove([
       'sidesavant:chat:' + tabId,

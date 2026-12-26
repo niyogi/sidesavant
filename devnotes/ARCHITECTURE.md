@@ -286,6 +286,8 @@ extension/
   onboarding/onboarding.js     Key entry, verification, save via SubQ helpers
   common/theme.css             @font-face for bundled Timeless faces + design tokens
   common/actions.js            shared plan parsing/validation, risk + field helpers
+  common/protocol.js          shared suggestion/tool-call protocol parsing; ignores
+                               markers inside Markdown code fences
   common/context.js            shared Stack estimator, allocation, trimming, constants
   common/crawl.js              shared catalog URL canonicalization, queue merge, next-url pick
   panel/agent.js               browser-use loop, planner, Snap selector, task/resume UI
@@ -366,7 +368,9 @@ words (snake/kebab/dotted/camelCase) and never lets a remote server's
 `readOnlyHint` override a write-shaped word or a destructive hint; write-shaped
 tools always go through the confirmation card. The policy is unit-tested in
 `scripts/smoke.mjs`, and `scripts/mcp.test.mjs` covers the transport's
-`MCP-Protocol-Version` header and re-initialization.
+`MCP-Protocol-Version` header and re-initialization. Suggestion and tool-call
+blocks are parsed by `common/protocol.js` (markers inside code fences are inert);
+`scripts/protocol.test.mjs` covers that parser.
 
 **History.** `panel/panel.js` archives visible turns in
 `sidesavant:history` (local, 30 records / ~3 MB) and writes the conversation id

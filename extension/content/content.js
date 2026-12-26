@@ -246,7 +246,7 @@
       }
     };
     const visible = (el) => {
-      if (SKIP_TAGS.has(el.tagName)) return false;
+      if (SKIP_TAGS.has(String(el.tagName || '').toUpperCase())) return false;
       if (el.getAttribute('aria-hidden') === 'true') return false;
       if (el === host) return false;
       try {
@@ -391,7 +391,7 @@
         listDepth: state.listDepth || 0,
         prefix: state.prefix || '',
       };
-      const tag = el.tagName;
+      const tag = String(el.tagName || '').toUpperCase();
       if (/^H[1-6]$/.test(tag)) {
         emitHeading(el, next);
         return;
@@ -759,7 +759,8 @@
         const text = String(node.nodeValue || '').replace(/\s+/g, ' ').trim();
         if (!text) continue;
         const parent = node.parentElement;
-        if (!parent || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG|CANVAS)$/.test(parent.tagName)) continue;
+        if (!parent || parent.isContentEditable) continue;
+        if (parent.closest('script, style, noscript, template, svg, canvas, textarea, select, [contenteditable="true"]')) continue;
         parts.push(text);
         total += text.length + 1;
       }

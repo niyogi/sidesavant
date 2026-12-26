@@ -41,9 +41,11 @@ them.
 | `panel/panel.html` / `panel.css` | interface | DOM ids below, styles |
 | `panel/panel.js` | interface | wiring, meter, tray, picker, assembly |
 
-Loaded by `panel.html` before `panel.js`, in this order: `common/context.js`,
-`common/crawl.js`, `panel/store.js`, `panel/pdf.js`. The content script loads
-`common/context.js` and `common/crawl.js` after `common/actions.js`.
+Loaded by `panel.html` before `panel.js`: `common/prefs.js`, `common/ads.js`,
+`common/actions.js`, `common/protocol.js`, `common/context.js`,
+`common/crawl.js`, `panel/store.js`, `panel/pdf.js`, and `panel/mcp.js`. The
+content script loads `common/prefs.js`, `common/ads.js`, `common/actions.js`,
+`common/context.js`, and `common/crawl.js` before `content/content.js`.
 
 ## Data shapes
 
