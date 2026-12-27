@@ -30,8 +30,9 @@
   const DEFAULT_MAX_PAGES = 500;
   // A page with less than this much non-whitespace text is treated as having
   // no useful text layer. A scanned PDF (images only) usually yields none at
-  // all; the threshold tolerates a stray page number.
-  const SCANNED_CHARS_PER_PAGE = 16;
+  // all; the threshold tolerates a stray page number while not flagging short
+  // real text like "Hello world".
+  const SCANNED_CHARS_PER_PAGE = 4;
   // One PDF gets at most this long. On expiry the loading task is destroyed,
   // which tears down the worker instead of leaving a hostile file running.
   const DEFAULT_TIME_BUDGET_MS = 60000;

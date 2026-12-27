@@ -77,7 +77,11 @@ expanded from IndexedDB at send time only.
 
 Epoch: `sidesavant:epoch` (uuid) lives in `chrome.storage.session`. Records with
 a different epoch are deleted on boot (session clears on browser restart, IDB
-does not). `chrome.tabs.onRemoved` deletes `byOwner` records and the manifest.
+does not). `ensureEpoch()` serializes creation with the Web Lock
+`sidesavant:epoch-init`, and `sweepEpoch()` adopts a manifest created after the
+sweep started instead of deleting it, so two panels booting together cannot
+purge each other's Stack. `chrome.tabs.onRemoved` deletes `byOwner` records and
+the manifest.
 
 ## Message types
 

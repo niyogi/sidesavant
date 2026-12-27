@@ -1274,8 +1274,17 @@
   }
 
   function mcpStatus(name) {
-    if (!state.mcpStatus[name]) state.mcpStatus[name] = { state: 'idle', tools: 0, error: '' };
+    if (!state.mcpStatus[name]) state.mcpStatus[name] = { state: 'idle', tools: 0, error: '', seq: 0 };
     return state.mcpStatus[name];
+  }
+
+  function resetMcpStatus(name) {
+    const status = mcpStatus(name);
+    // A newer config change supersedes any in-flight connection result.
+    status.seq = (status.seq || 0) + 1;
+    status.state = 'idle';
+    status.tools = 0;
+    status.error = '';
   }
 
   // Accepted stored shapes: an array of servers, { servers: ... },
@@ -1293,6 +1302,33 @@
       out.push({ ...entry, name: entry.name || name });
     }
     return out;
+  }
+
+  function mcpConfigEntries(config) {
+    let raw = [];
+    if (Array.isArray(config)) raw = config;
+    else if (config && typeof config === 'object') {
+      if (config.servers != null) raw = mcpMapEntries(config.servers, true);
+      else if (config.mcpServers != null) raw = mcpMapEntries(config.mcpServers, true);
+      else raw = mcpMapEntries(config, false);
+    }
+    const map = Object.create(null);
+    for (const entry of raw) {
+      if (!entry || typeof entry !== 'object') continue;
+      const name = String(entry.name || entry.id || entry.server || '').trim();
+      if (!name) continue;
+      let signature = '';
+      try { signature = JSON.stringify(entry); } catch (_) { signature = String(entry.url || ''); }
+      map[name] = signature;
+    }
+    return map;
+  }
+
+  function changedMcpNames(oldConfig, newConfig) {
+    const before = mcpConfigEntries(oldConfig);
+    const after = mcpConfigEntries(newConfig);
+    const names = new Set([...Object.keys(before), ...Object.keys(after)]);
+    return [...names].filter((name) => before[name] !== after[name]);
   }
 
   function mcpServerList(config) {
@@ -1465,11 +1501,14 @@
     if (!mcp || typeof mcp.connect !== 'function') return;
     const status = mcpStatus(name);
     if (status.state === 'connected' || status.state === 'connecting') return;
+    const seq = (status.seq || 0) + 1;
+    status.seq = seq;
     status.state = 'connecting';
     status.error = '';
     renderMcpStatus(name);
     try {
       const result = await mcp.connect(name);
+      if (status.seq !== seq) return;
       const ok = typeof result === 'boolean'
         ? result
         : result && typeof result === 'object'
@@ -1485,6 +1524,7 @@
         else status.tools = mcpToolCount(name);
       }
     } catch (error) {
+      if (status.seq !== seq) return;
       status.state = 'error';
       status.error = safeMcpError(error) || 'Could not connect.';
     }
@@ -1512,26 +1552,6 @@
     void connectMcpServers();
   }
 
-  function mcpAddedNames(result, before) {
-    const out = [];
-    const push = (value) => {
-      if (value == null) return;
-      let name = '';
-      if (typeof value === 'string') name = value;
-      else if (typeof value === 'object') name = value.name || value.id || value.server || '';
-      name = String(name || '').trim();
-      if (name && !out.includes(name)) out.push(name);
-    };
-    if (result && Array.isArray(result.added)) result.added.forEach(push);
-    else if (result && result.added && typeof result.added === 'object') Object.keys(result.added).forEach(push);
-    else if (result && Array.isArray(result.names)) result.names.forEach(push);
-    else if (Array.isArray(result)) result.forEach(push);
-    if (!out.length) {
-      for (const server of state.mcpServers || []) if (!before.has(server.name)) out.push(server.name);
-    }
-    return out;
-  }
-
   async function importMcpJson() {
     const mcp = mcpLib();
     if (!mcp || typeof mcp.importJson !== 'function' || !els.mcpJson) return;
@@ -1542,14 +1562,14 @@
       try { els.mcpJson.focus(); } catch (_) { /* noop */ }
       return;
     }
-    const before = new Set((state.mcpServers || []).map((server) => server.name));
     if (els.mcpImport) els.mcpImport.disabled = true;
     try {
       const result = await mcp.importJson(text);
       if (result && result.ok === false) throw result;
       els.mcpJson.value = '';
+      // The shared chrome.storage.onChanged handler (in every open panel)
+      // invalidates cached MCP sessions and reconnects changed servers.
       await refreshMcpServers();
-      await connectMcpServers(mcpAddedNames(result, before));
     } catch (error) {
       // The pasted config can hold header values; show only the redacted text.
       setMcpError(safeMcpError(error) || 'Could not import that config.');
@@ -1916,10 +1936,16 @@
     const servers = mcpServerList(config);
     if (!servers.length) return;
     // Mark first so the settings sheet cannot start a second handshake for a
-    // server this pass is already connecting.
+    // server this pass is already connecting. Remember each sequence number
+    // so a config change during boot supersedes this result.
+    const seqs = new Map();
     for (const server of servers) {
       const status = mcpStatus(server.name);
-      if (status.state === 'idle') status.state = 'connecting';
+      if (status.state === 'idle') {
+        status.seq = (status.seq || 0) + 1;
+        status.state = 'connecting';
+      }
+      seqs.set(server.name, status.seq || 0);
     }
     let results = [];
     try {
@@ -1933,6 +1959,7 @@
     }
     for (const server of servers) {
       const status = mcpStatus(server.name);
+      if (status.seq !== seqs.get(server.name)) continue;
       const item = byName.get(server.name);
       if (item && item.ok) {
         status.state = 'connected';
@@ -6594,7 +6621,23 @@
       }
       if (changes[TEXT_SIZE_KEY]) applyTextSize(changes[TEXT_SIZE_KEY].newValue);
       if (Object.values(SideSavantPrefs.KEYS).some((key) => changes[key])) void loadPrefs();
-      if (changes[MCP_KEY] && state.settingsOpen) void refreshMcpServers();
+      if (changes[MCP_KEY]) {
+        const changed = changedMcpNames(
+          changes[MCP_KEY].oldValue,
+          changes[MCP_KEY].newValue
+        );
+        if (changed.length) {
+          const mcp = mcpLib();
+          if (mcp && typeof mcp.invalidate === 'function') mcp.invalidate(changed);
+          for (const name of changed) resetMcpStatus(name);
+          void (async () => {
+            await refreshMcpServers();
+            await connectMcpServers(changed);
+          })();
+        } else if (state.settingsOpen) {
+          void refreshMcpServers();
+        }
+      }
       if (changes[BUDGET_KEY]) {
         const value = Number(changes[BUDGET_KEY].newValue);
         const next = Number.isFinite(value) && value > 0

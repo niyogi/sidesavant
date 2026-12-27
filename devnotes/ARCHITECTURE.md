@@ -376,7 +376,8 @@ words (snake/kebab/dotted/camelCase) and requires a locally read-shaped first
 word with no write-shaped word to skip confirmation. Remote `readOnlyHint` and
 `destructiveHint` annotations can only add caution; they never whitelist a tool.
 The policy is unit-tested in `scripts/smoke.mjs`, and `scripts/mcp.test.mjs`
-covers the transport's `MCP-Protocol-Version` header and re-initialization. Suggestion and tool-call
+covers the transport's `MCP-Protocol-Version` header, re-initialization, and
+session invalidation when an existing server config is re-imported. Suggestion and tool-call
 blocks are parsed by `common/protocol.js` (markers inside code fences are inert);
 `scripts/protocol.test.mjs` covers that parser.
 

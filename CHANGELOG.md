@@ -28,7 +28,10 @@ lives in `extension/manifest.json`, and the download package is rebuilt with
 
 - The MCP transport sends `MCP-Protocol-Version` after initialization, resets it on re-initialization, and includes it on session DELETE.
 - MCP tool names are tokenized and checked against a conservative write-verb list. Remote `readOnlyHint` annotations can only add caution and never whitelist a tool; only a local read-shaped name can skip confirmation, and explicit `readOnly: false` is preserved.
+- Re-importing an existing MCP server name clears its cached session and tool list and reconnects it against the updated URL, headers, or tool set.
 - Planner and ad-classification descriptor attributes are single-line sanitized so page-controlled role/type/autocomplete/id/class/src/title/url values cannot forge prompt lines.
+- Stack epoch initialization is serialized across panels with Web Locks, and concurrent manifests are adopted instead of swept, so two panels booting after a restart cannot delete each other's Stack data.
+- Short PDFs with a real text layer (such as a page containing only "Hello world") are no longer flagged as possibly scanned.
 - The browser-use agent asks for and uses a fresh risk verdict on its retry pass; unknown or out-of-range risk fails closed.
 - Switching tabs pauses a running browser-use task, and boot-time auto-resume respects a hidden tab.
 - Planner-supplied typed values keep newlines, tabs, and spacing. Native checkbox and radio clicks report `changed: true`.

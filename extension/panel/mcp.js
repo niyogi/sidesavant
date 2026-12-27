@@ -178,14 +178,44 @@
     const added = Object.keys(incoming).length;
     if (!added) return { ok: false, added: 0, error: 'No MCP servers found.' };
 
-    const merged = { ...(await load()), ...incoming };
+    const previous = await load();
+    const names = Object.keys(incoming);
+    const merged = { ...previous, ...incoming };
     if (!(await save(merged))) {
       return { ok: false, added: 0, error: 'Could not save MCP servers.' };
     }
-    return { ok: true, added };
+    // The URL, headers, or tool set may have changed for an existing name:
+    // drop its cached handshake and tool list so the panel reconnects fresh,
+    // and best-effort close the abandoned server-side session.
+    for (const name of names) {
+      const oldState = sessions.get(name);
+      const oldEntry = isObject(previous[name]) ? previous[name] : null;
+      sessions.delete(name);
+      if (oldState && oldState.sessionId && oldEntry && isHttpUrl(oldEntry.url)) {
+        void deleteSession(oldEntry, oldState.sessionId, oldState.protocolVersion);
+      }
+    }
+    return { ok: true, added, names };
   }
 
   // ── Transport ────────────────────────────────────────────────────────────
+
+  function configSignature(entry) {
+    const headers = entry && isObject(entry.headers) ? entry.headers : {};
+    const pairs = Object.keys(headers)
+      .sort()
+      .map((key) => [key.toLowerCase(), headers[key]]);
+    return String((entry && entry.url) || '') + '\n' + JSON.stringify(pairs);
+  }
+
+  // Keep no cached handshake or tool list for the named servers. Other panels
+  // call this from chrome.storage.onChanged when the shared config changes.
+  function invalidate(names) {
+    const list = Array.isArray(names)
+      ? names
+      : (names == null ? Array.from(sessions.keys()) : [names]);
+    for (const name of list) sessions.delete(String(name));
+  }
 
   // The stored entry, normalized. null means the server is gone or unusable.
   async function serverConfig(name) {
@@ -236,7 +266,7 @@
   function stateFor(name) {
     let state = sessions.get(name);
     if (!state) {
-      state = { sessionId: '', protocolVersion: '', initialized: false, tools: [] };
+      state = { sessionId: '', protocolVersion: '', initialized: false, tools: [], configKey: '' };
       sessions.set(name, state);
     }
     return state;
@@ -372,6 +402,16 @@
     if (!entry) throw new Error('Server "' + name + '" is not configured.');
 
     const state = opts.state || stateFor(name);
+    // A config change (or another panel's in-flight reconnect) invalidates the
+    // old state. Never send its session id to a newly configured server.
+    if (sessions.get(name) !== state) {
+      throw new Error('The MCP server configuration changed.');
+    }
+    const signature = configSignature(entry);
+    if (state.configKey && state.configKey !== signature) {
+      throw new Error('The MCP server configuration changed.');
+    }
+    if (!state.configKey) state.configKey = signature;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
@@ -625,6 +665,7 @@
     importJson,
     connect,
     disconnect,
+    invalidate,
     connectAll,
     getTools,
     callTool,

@@ -5,10 +5,16 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 globalThis.window = globalThis;
+globalThis.DOMMatrix = class DOMMatrix {};
+globalThis.ImageData = class ImageData {};
+globalThis.Path2D = class Path2D {};
+globalThis.chrome = {
+  runtime: { getURL: (relative) => pathToFileURL(path.join(root, 'extension', relative)).href },
+};
 eval(fs.readFileSync(path.join(root, 'extension/panel/pdf.js'), 'utf8'));
 const { lineText } = globalThis.SideSavantPDF;
 
@@ -88,6 +94,59 @@ test('orders an RTL phrase right-to-left inside an LTR line', () => {
     run('עולם', 110),
     run('שלום', 135),
   ]), 'Hello brave world שלום עולם');
+});
+
+function makePdf(stream) {
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Length ' + Buffer.byteLength(stream) + ' >>\nstream\n' + stream + '\nendstream',
+  ];
+  let pdf = '%PDF-1.4\n';
+  const offsets = [0];
+  for (let i = 0; i < objects.length; i += 1) {
+    offsets.push(Buffer.byteLength(pdf));
+    pdf += (i + 1) + ' 0 obj\n' + objects[i] + '\nendobj\n';
+  }
+  const xref = Buffer.byteLength(pdf);
+  pdf += 'xref\n0 ' + (objects.length + 1) + '\n0000000000 65535 f \n';
+  for (let i = 1; i <= objects.length; i += 1) {
+    pdf += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+  }
+  pdf += 'trailer\n<< /Size ' + (objects.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
+  return Buffer.from(pdf, 'latin1');
+}
+
+async function asyncTest(name, fn) {
+  try {
+    await fn();
+    passed += 1;
+    console.log('  ok  ' + name);
+  } catch (error) {
+    console.error('  FAIL ' + name);
+    throw error;
+  }
+}
+
+await asyncTest('does not flag a short real text layer as scanned', async () => {
+  const buffer = makePdf('BT /F1 12 Tf 72 720 Td (Hello world) Tj ET');
+  const result = await globalThis.SideSavantPDF.extract(
+    buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
+    { maxChars: 1000000 }
+  );
+  assert.equal(result.text.includes('Hello world'), true);
+  assert.equal(result.scanned, false);
+});
+
+await asyncTest('still flags a page-number-only text layer as scanned', async () => {
+  const buffer = makePdf('BT /F1 12 Tf 72 720 Td (1) Tj ET');
+  const result = await globalThis.SideSavantPDF.extract(
+    buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength),
+    { maxChars: 1000000 }
+  );
+  assert.equal(result.scanned, true);
 });
 
 console.log('\n' + passed + ' PDF tests passed.');
