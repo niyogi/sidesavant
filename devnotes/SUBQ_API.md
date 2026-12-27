@@ -257,12 +257,12 @@ likely true. `common/ads.js` `classify()` hides a candidate only when
 
    ```
    PAGE
-   Title: Example page
-   URL: https://example.com/article
+   Title: "Example page"
+   URL: "https://example.com/article"
 
    The numbered entries below are DOM elements from this page. Some are advertisements or promotional clutter; most are ordinary page furniture. Judge each one only as a candidate for removal.
 
-   [c0] <div> role=complementary id="ad-slot" class="ad.unit" area=72800px fixed src="https://ads.example/banner" text="Sponsored: …"
+   [c0] <div> role="complementary" id="ad-slot" class="ad.unit" area=72800px fixed src="https://ads.example/banner" text="Sponsored: …"
    [c1] <aside> class="related" area=24000px text="Related reading"
    ```
 
@@ -273,7 +273,7 @@ likely true. `common/ads.js` `classify()` hides a candidate only when
    ```json
    {
      "model": "subq-snap-1.3",
-     "state": "PAGE\nTitle: Example page\nURL: https://example.com/article\n\n…\n[c0] <div> …",
+     "state": "PAGE\nTitle: \"Example page\"\nURL: \"https://example.com/article\"\n\n…\n[c0] <div> …",
      "questions": {
        "el_c0": {
          "type": "noul",

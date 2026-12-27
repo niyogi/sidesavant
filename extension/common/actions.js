@@ -22,8 +22,9 @@
   const SENSITIVE_RE = /password|passcode|one.?time|\botp\b|verification code|card|cc-|cvc|cvv|ssn|social security|routing|iban|account number|api.?key|secret|token/i;
 
   // MCP tool names are classified conservatively before a call may skip the
-  // confirmation card. A remote server's readOnlyHint is advisory and can
-  // never override a write-shaped name or a destructive annotation.
+  // confirmation card. A remote server's readOnlyHint can only increase
+  // caution (never whitelist a tool); the local read-name allowlist is the
+  // only thing that may skip confirmation.
   const TOOL_READ_WORDS = new Set([
     'get', 'list', 'search', 'read', 'find', 'fetch', 'query', 'describe',
     'lookup', 'inspect', 'status', 'show', 'resolve', 'retrieve', 'check',
@@ -47,6 +48,17 @@
     'upsert', 'exec', 'persist', 'increment', 'decrement', 'dispatch',
     'enqueue', 'dequeue', 'register', 'unregister', 'deregister', 'migrate',
     'seed', 'flush', 'rotate', 'payment', 'authorize', 'deauthorize',
+    'toggle', 'pause', 'resume', 'reload', 'refresh', 'retry', 'click', 'type',
+    'fill', 'press', 'select', 'navigate', 'visit', 'hover', 'drag', 'evaluate',
+    'eval', 'undo', 'redo', 'revert', 'rollback', 'mark', 'flag', 'star', 'pin',
+    'highlight', 'dismiss', 'ban', 'unban', 'mute', 'unmute', 'follow',
+    'unfollow', 'like', 'unlike', 'login', 'logout', 'signin', 'signup',
+    'confirm', 'deny', 'acknowledge', 'escalate', 'suspend', 'delegate',
+    'forward', 'redirect', 'erase', 'validate', 'verify', 'choose', 'pick',
+    'switch', 'attach', 'detach', 'link', 'unlink', 'bind', 'unbind', 'claim',
+    'release', 'checkin', 'renew', 'issue', 'request', 'watch', 'unwatch',
+    'scroll', 'zoom', 'focus', 'blur', 'capture', 'screenshot', 'record',
+    'draft', 'consume', 'use',
   ]);
 
   // Split snake_case, kebab-case, dotted and camelCase tool names into words,
@@ -102,7 +114,7 @@
 
   function clean(value, max = 240) {
     return String(value == null ? '' : value)
-      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e]/g, ' ')
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0085\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, max);
@@ -114,7 +126,7 @@
   function cleanValue(value, max = 4000) {
     return String(value == null ? '' : value)
       .replace(/\r\n?/g, '\n')
-      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e]/g, ' ')
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0085\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, ' ')
       .slice(0, max);
   }
 
@@ -249,9 +261,10 @@
     return RISKY_RE.test(values.filter(Boolean).join(' '));
   }
 
-  // True only when a tool is unambiguously read-only. Write-shaped names and
-  // the destructive hint always require confirmation; readOnly annotations
-  // may only whitelist otherwise neutral names such as "weather_forecast".
+  // True only when a tool is unambiguously read-only by its local name. Remote
+  // read-only hints and destructive hints can only force confirmation; they
+  // never whitelist a tool. This keeps a server's self-description from
+  // opening a hole whenever a write verb is missing from the denylist.
   function toolIsReadOnly(tool) {
     if (!tool || typeof tool !== 'object') return false;
     const tokens = toolNameTokens(tool.name);
@@ -259,24 +272,20 @@
     if (tokens.some(toolTokenIsWrite)) return false;
     if (tool.destructive === true || tool.destructiveHint === true) return false;
     const notes = tool.annotations || (tool.inputSchema && tool.inputSchema.annotations);
-    if (notes) {
-      if (notes.destructiveHint === true || notes.destructive === true) return false;
-      if (notes.readOnlyHint === false || notes.readOnly === false) return false;
-    }
+    if (notes && (notes.destructiveHint === true || notes.destructive === true)) return false;
     if (tool.readOnly === false || tool.readonly === false) return false;
-    if (tool.readOnly === true || tool.readonly === true) return true;
-    if (notes && (notes.readOnlyHint === true || notes.readOnly === true)) return true;
+    if (notes && (notes.readOnlyHint === false || notes.readOnly === false)) return false;
     return TOOL_READ_WORDS.has(tokens[0]);
   }
 
   function elementLine(element) {
     const bits = ['[' + element.id + ']', '<' + element.tag + '>'];
-    if (element.role) bits.push('role=' + element.role);
-    if (element.type) bits.push('type=' + element.type);
+    if (element.role) bits.push('role=' + jsonQuote(element.role, 40));
+    if (element.type) bits.push('type=' + jsonQuote(element.type, 40));
     if (element.name) bits.push('name=' + jsonQuote(element.name, 60));
     if (element.label) bits.push('label=' + jsonQuote(element.label, 120));
     if (element.placeholder) bits.push('placeholder=' + jsonQuote(element.placeholder, 80));
-    if (element.autocomplete) bits.push('autocomplete=' + element.autocomplete);
+    if (element.autocomplete) bits.push('autocomplete=' + jsonQuote(element.autocomplete, 60));
     if (element.href) bits.push('href=' + jsonQuote(element.href, 120));
     if (element.checked != null) bits.push('checked=' + element.checked);
     if (element.required) bits.push('required');

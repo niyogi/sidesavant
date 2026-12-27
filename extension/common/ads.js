@@ -15,23 +15,35 @@
   const AD_CHUNK = 24;
   const AD_MAX = 60;
 
+  // Page-controlled attributes can carry newlines or tabs; keep every descriptor
+  // on one line so a value cannot forge another candidate or prompt line.
+  function oneLine(value, max = 160) {
+    return JSON.stringify(
+      String(value == null ? '' : value)
+        .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0085\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, max)
+    );
+  }
+
   function descriptorLine(c) {
     const bits = ['[' + c.id + ']', '<' + c.tag + '>'];
-    if (c.role) bits.push('role=' + c.role);
-    if (c.idAttr) bits.push('id="' + c.idAttr + '"');
-    if (c.classHint) bits.push('class="' + c.classHint + '"');
+    if (c.role) bits.push('role=' + oneLine(c.role, 80));
+    if (c.idAttr) bits.push('id=' + oneLine(c.idAttr, 80));
+    if (c.classHint) bits.push('class=' + oneLine(c.classHint, 80));
     bits.push('area=' + c.area + 'px');
     if (c.fixed) bits.push('fixed');
-    if (c.src) bits.push('src="' + c.src + '"');
-    bits.push('text=' + JSON.stringify(c.text || ''));
+    if (c.src) bits.push('src=' + oneLine(c.src, 160));
+    bits.push('text=' + oneLine(c.text || '', 180));
     return bits.join(' ');
   }
 
   function stateFor(meta, list) {
     return [
       'PAGE',
-      'Title: ' + (meta.title || ''),
-      'URL: ' + (meta.url || ''),
+      'Title: ' + oneLine(meta.title || '', 240),
+      'URL: ' + oneLine(meta.url || '', 240),
       '',
       'The numbered entries below are DOM elements from this page. Some are advertisements or promotional clutter; most are ordinary page furniture. Judge each one only as a candidate for removal.',
       '',

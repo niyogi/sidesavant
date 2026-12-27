@@ -182,7 +182,7 @@ No HTML, attributes, or page URL are sent beyond those fields. The reply is `{ m
 - Each candidate becomes one line of the Snap **state**:
 
   ```
-  [c0] <div> role=… id="…" class="…" area=12345px fixed src="…" text="…"
+  [c0] <div> role="…" id="…" class="…" area=12345px fixed src="…" text="…"
   ```
 
   Optional fields are omitted when empty; `text` is always JSON-quoted.

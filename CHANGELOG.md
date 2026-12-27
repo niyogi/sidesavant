@@ -27,7 +27,8 @@ lives in `extension/manifest.json`, and the download package is rebuilt with
 ### MCP and browser-use
 
 - The MCP transport sends `MCP-Protocol-Version` after initialization, resets it on re-initialization, and includes it on session DELETE.
-- MCP tool names are tokenized and checked against a conservative write-verb list. A server's `readOnlyHint` can never whitelist a write-shaped or destructive tool, and explicit `readOnly: false` is preserved.
+- MCP tool names are tokenized and checked against a conservative write-verb list. Remote `readOnlyHint` annotations can only add caution and never whitelist a tool; only a local read-shaped name can skip confirmation, and explicit `readOnly: false` is preserved.
+- Planner and ad-classification descriptor attributes are single-line sanitized so page-controlled role/type/autocomplete/id/class/src/title/url values cannot forge prompt lines.
 - The browser-use agent asks for and uses a fresh risk verdict on its retry pass; unknown or out-of-range risk fails closed.
 - Switching tabs pauses a running browser-use task, and boot-time auto-resume respects a hidden tab.
 - Planner-supplied typed values keep newlines, tabs, and spacing. Native checkbox and radio clicks report `changed: true`.
@@ -43,7 +44,7 @@ lives in `extension/manifest.json`, and the download package is rebuilt with
 
 ### Files
 
-- RTL PDF text reconstruction computes word gaps in the reading direction, so separate right-to-left runs keep their spaces.
+- RTL PDF text reconstruction orders runs in reading direction before gap measurement, keeping both word order and spaces in right-to-left lines and mixed-direction lines.
 
 ### Site
 

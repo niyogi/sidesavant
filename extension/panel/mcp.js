@@ -528,7 +528,8 @@
           inputSchema: tool.inputSchema,
           // MCP hints are advisory and untrusted: keep an explicit boolean
           // readOnlyHint (so an explicit false is not lost) and a strict
-          // destructive hint, and forward nothing else from annotations.
+          // destructive hint. The panel only lets them increase caution, never
+          // whitelist a tool; nothing else from annotations is forwarded.
           readOnly: typeof annotations.readOnlyHint === 'boolean' ? annotations.readOnlyHint : null,
           destructive: annotations.destructiveHint === true,
         });

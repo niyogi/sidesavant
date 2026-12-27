@@ -7,6 +7,8 @@
 //   const { text, pages, chars, truncated, scanned } =
 //     await window.SideSavantPDF.extract(arrayBuffer, { maxChars, maxPages });
 //
+// lineText(items) is exported for the pure line-reconstruction tests.
+//
 // Text is rebuilt line by line from each page's text items using their
 // y coordinates, because text content arrives as positioned glyph runs, not
 // lines. Pages are streamed and read only until the character budget or the
@@ -129,24 +131,49 @@
   }
 
   function lineText(items) {
-    const ordered = items.slice();
-    const rtl = ordered.filter((item) => item.dir === 'rtl').length > ordered.length / 2;
-    // RTL runs are already in logical order in the text layer; sorting them by
-    // x would reverse them. LTR runs are laid out by position.
-    if (!rtl) ordered.sort((a, b) => a.x - b.x);
+    const ordered = items.slice().sort((a, b) => a.x - b.x);
+    // Only text-bearing items vote on the line direction, by character count:
+    // pdf.js emits whitespace items as dir='ltr' and they must not flip an RTL
+    // sentence. Then group text-bearing runs by direction: LTR runs stay
+    // left-to-right, RTL runs read right-to-left. In an RTL line the runs are
+    // ordered right-to-left; in an LTR line left-to-right. Whitespace items are
+    // dropped and reconstructed from the measured gaps below.
+    const textItems = ordered.filter((item) => String(item.str || '').trim());
+    let ltrChars = 0;
+    let rtlChars = 0;
+    for (const item of textItems) {
+      const length = String(item.str || '').trim().length;
+      if (item.dir === 'rtl') rtlChars += length;
+      else ltrChars += length;
+    }
+    const rtl = rtlChars > ltrChars;
+
+    const runs = [];
+    for (const item of textItems) {
+      const itemRtl = item.dir === 'rtl';
+      const last = runs[runs.length - 1];
+      if (last && last.rtl === itemRtl) last.items.push(item);
+      else runs.push({ rtl: itemRtl, items: [item] });
+    }
+    for (const run of runs) {
+      if (run.rtl) run.items.reverse();
+    }
+    if (rtl) runs.reverse();
+    const finalItems = [];
+    for (const run of runs) finalItems.push(...run.items);
 
     let out = '';
     let prev = null;
-    for (const item of ordered) {
+    for (const item of finalItems) {
       if (!item.str) continue;
       if (prev && out && !/\s$/.test(out) && !/^\s/.test(item.str)) {
         const prevWidth =
           prev.width > 0 ? prev.width : prev.str.length * Math.max(1, prev.size) * 0.5;
         const itemWidth =
           item.width > 0 ? item.width : item.str.length * Math.max(1, item.size) * 0.5;
-        const gap = rtl
-          ? prev.x - (item.x + itemWidth)
-          : item.x - (prev.x + prevWidth);
+        const gap = prev.x <= item.x
+          ? item.x - (prev.x + prevWidth)
+          : prev.x - (item.x + itemWidth);
         const space = Math.min(prev.size, item.size) * 0.25;
         if (gap > space) out += ' ';
       }
@@ -445,5 +472,5 @@
     }
   }
 
-  window.SideSavantPDF = { extract };
+  window.SideSavantPDF = { extract, lineText };
 })();

@@ -1652,8 +1652,8 @@
   }
 
   // The read-only policy lives in common/actions.js so it is unit-testable.
-  // Server-supplied MCP hints are advisory: write-shaped names and destructive
-  // tools always require the confirmation card.
+  // Server-supplied MCP hints can only add caution; only a local read-shaped
+  // name may skip the confirmation card.
   function toolIsReadOnly(tool) {
     const lib = window.SideSavantActions;
     if (!lib || typeof lib.toolIsReadOnly !== 'function') return false;
