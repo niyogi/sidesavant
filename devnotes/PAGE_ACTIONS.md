@@ -95,7 +95,8 @@ The **Strip ads** chip (`extension/panel/panel.html:48`, `data-action="strip-ads
 - It returns immediately if a chat reply is streaming (`state.busy`) or another quick action is running (`state.actionBusy`).
 - `ensureKey()` must find a key in `chrome.storage.local`; otherwise it shows the "Add your SubQ API key" notice, opens settings, and the strip stops.
 - The chip is put into a busy state with the label **"Reading ads"**. `setChipBusy()` saves the original label in `chip.dataset.label`, prepends a spinner, and restores everything when the action ends.
-- The whole body is wrapped in `try/finally`, so the chip is restored even on error.
+- The action owns an `AbortController` (`state.actionAbort`), passes its signal to `SideSavantAds.classify()`, and the composer Stop button cancels it while `state.actionBusy` is true. Hiding the panel, starting a new chat, or recalling another conversation also aborts it, and a late result is never written into the new conversation.
+- The whole body is wrapped in `try/finally`, so the chip is restored even on error or cancellation.
 
 ### 2. Candidate collection (heuristics propose, Snap decides)
 

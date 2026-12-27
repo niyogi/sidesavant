@@ -45,4 +45,26 @@ assert.ok(captured.includes('Title: "T INJECTED"'));
 assert.ok(captured.includes('URL: "https://example.com/ INJECTED"'));
 assert.equal(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0085\u200b-\u200f\u202a-\u202e]/.test(captured), false);
 console.log('  ok  ad descriptors stay single-line and cannot inject prompt lines');
-console.log('\n1 ads test passed.');
+
+let snapCalls = 0;
+const abort = new AbortController();
+const candidates = Array.from({ length: 25 }, (_, index) => ({
+  id: 'c' + index, tag: 'div', area: 100, text: 'x',
+}));
+const pending = globalThis.SideSavantAds.classify({
+  meta: {},
+  candidates,
+  snap: ({ signal }) => {
+    snapCalls += 1;
+    return new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    });
+  },
+  signal: abort.signal,
+});
+await new Promise((resolve) => setTimeout(resolve, 0));
+abort.abort();
+await assert.rejects(pending, (error) => error && error.name === 'AbortError');
+assert.equal(snapCalls, 1);
+console.log('  ok  aborting the signal stops classification before the next chunk');
+console.log('\n2 ads tests passed.');

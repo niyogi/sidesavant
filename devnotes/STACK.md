@@ -188,13 +188,15 @@ run = { runId, mode, status: 'running'|'stopped'|'done'|'error', origin, startUr
         startedAt, updatedAt, reason }
 ```
 
-Stop flag: `sidesavant:catalog-stop:<tabId>`. Pausing writes only
+Stop flag: `sidesavant:catalog-stop:<tabId>`, checked before page extraction and again before appending a page or writing a checkpoint. Pausing writes only
 `sidesavant:catalog-pause:<tabId>`; resuming refreshes the run's `updatedAt`
 before waking the paused content script, so a pause longer than
-`CATALOG_RESUME_MAX_MS` (5 minutes) is not mistaken for a stale run. Guards:
-same origin only, 25 pages default / 100 hard, 4 MB, 10 minutes, canonical-URL
-plus content-hash dedupe, deny-list (`logout|delete|checkout|pay|cart|admin`),
-pause while the tab is hidden, stop on origin or login redirect.
+`CATALOG_RESUME_MAX_MS` (5 minutes) is not mistaken for a stale run. Closing
+the owner panel tab stops and closes the harvest tab and deletes its catalog,
+stop, and pause records. Guards: same origin only, 25 pages default / 100 hard,
+4 MB, 10 minutes, canonical-URL plus content-hash dedupe, deny-list
+(`logout|delete|checkout|pay|cart|admin`), pause while the tab is hidden, stop
+on origin or login redirect.
 
 ## Privacy and security invariants
 

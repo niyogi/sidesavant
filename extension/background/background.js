@@ -473,11 +473,12 @@ async function runIsCurrent(tabId, run) {
   return Boolean(entry && entry.runId === run.runId);
 }
 
-async function closeHarvestTab(tabId) {
+async function closeHarvestTab(tabId, expectedRunId) {
   if (!(await isHarvestTab(tabId))) return false;
   // Never close a tab because of a run record from an earlier session: the
   // tab id may now belong to something else entirely.
   const run = await localGet(CATALOG_KEY + tabId);
+  if (expectedRunId && (!run || run.runId !== expectedRunId)) return false;
   if (!(await runIsCurrent(tabId, run))) return false;
   try {
     await chrome.tabs.remove(tabId);
@@ -573,7 +574,14 @@ async function startHarvest(payload, panelTabId) {
   // ownerTab is the panel's tab id: the run record is keyed by the harvest
   // tab, so the id travels with the run. Fall back to the sender's tab for a
   // panel that does not send it yet.
-  const ownerTab = request.ownerTab != null ? request.ownerTab : panelTabId;
+  const rawOwner = request.ownerTab == null || request.ownerTab === '' ? NaN : Number(request.ownerTab);
+  const ownerTab = Number.isInteger(rawOwner) && rawOwner >= 0 ? rawOwner : panelTabId;
+  // The owner tab can close while this tab is loading; do not start a run that
+  // no panel can ever consume.
+  if (ownerTab != null && !(await tabExists(Number(ownerTab)))) {
+    await closeHarvestTab(tab.id);
+    return { ok: false, error: 'owner-closed' };
+  }
   // The loading tab may have resumed an old record before the stamp check in
   // content.js could see this session's id. Clear a foreign one once more
   // right before handing the new run over.
@@ -933,8 +941,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 // A catalog run is owned by the panel tab that started it, but the record is
 // keyed by the harvest tab. When the owner closes, nothing will ever consume
-// the run again: end it honestly so the storage listener closes the harvest
-// tab, and close a paused one directly (its record already looks finished).
+// the run again: stop it, close the harvest tab, and delete its run records.
 async function releaseOwnedRuns(ownerTabId) {
   const all = await localAll();
   for (const [key, run] of Object.entries(all)) {
@@ -945,13 +952,23 @@ async function releaseOwnedRuns(ownerTabId) {
     // A record from an older session may share the reused owner id; leave it
     // to the boot sweep instead of overwriting whatever now lives at its key.
     if (!(await runIsCurrent(harvestTabId, run))) continue;
-    const paused = Boolean(all[CATALOG_PAUSE_KEY + harvestTabId]);
     if (!run.status || run.status === 'running') {
       // The harvest tab can write a page while we decide; only stop the run
       // that was read, never a newer one that took over the same tab id.
       await forceStopRun(harvestTabId, run.runId, 'owner-closed');
     }
-    if (paused) await closeHarvestTab(harvestTabId);
+    const live = await localGet(CATALOG_KEY + harvestTabId);
+    if (live && live.runId !== run.runId) continue;
+    await closeHarvestTab(harvestTabId, run.runId);
+    const liveAfter = await localGet(CATALOG_KEY + harvestTabId);
+    if (liveAfter && liveAfter.runId !== run.runId) continue;
+    // Nothing remains to consume this run: do not retain harvested page text in
+    // local storage after the owner tab is gone.
+    await localRemove([
+      CATALOG_KEY + harvestTabId,
+      CATALOG_STOP_KEY + harvestTabId,
+      CATALOG_PAUSE_KEY + harvestTabId,
+    ]);
   }
 }
 

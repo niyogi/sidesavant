@@ -4,6 +4,19 @@ All notable changes to SideSavant are recorded here. The extension version
 lives in `extension/manifest.json`, and the download package is rebuilt with
 `python3 scripts/build.py`.
 
+## 0.2.2 - harvest ownership and cancellable actions
+
+### Harvest
+
+- Closing the panel tab that started a harvest now stops and closes its harvest tab and deletes the run record, stop flag, and pause flag instead of leaving harvested page text in local storage.
+- Starting a harvest verifies the owner tab still exists after the harvest tab is ready; if it closed, the harvest tab is closed and no run starts.
+- The stop flag is checked before page extraction and again before appending a page or writing a running checkpoint, so Stop does not harvest one more page or overwrite the stopped state.
+
+### Panel
+
+- Strip ads is cancellable from the Stop button and aborts its Snap classification. Hiding the panel, starting a new chat, or recalling history also cancels an in-flight strip, and a late result cannot add action or error cards to a different conversation.
+- Added abort coverage for ad classification.
+
 ## 0.2.1 - hardening and polish
 
 ### Stack and panel

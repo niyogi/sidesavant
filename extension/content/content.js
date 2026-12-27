@@ -1765,6 +1765,12 @@
     return links;
   }
 
+  async function stopRequested() {
+    if (tabId == null) return false;
+    const got = await localGet(CATALOG_STOP_KEY + tabId);
+    return Boolean(got && got[CATALOG_STOP_KEY + tabId]);
+  }
+
   async function catalogHarvest(run) {
     if (!run) return;
     if (catalogBusy) {
@@ -1789,6 +1795,10 @@
       const currentRun = await readCatalogRun();
       if (!currentRun || currentRun.runId !== latest.runId || currentRun.status !== 'running') return;
       Object.assign(latest, currentRun);
+      if (await stopRequested()) {
+        await finishCatalog(latest, 'stopped');
+        return;
+      }
 
       const lib = crawlLib();
       const maxMs = lib ? lib.CATALOG_MAX_MS : 600000;
@@ -1831,6 +1841,12 @@
       const perSource = shared ? shared.PER_SOURCE_MAX_CHARS : 1000000;
       const remaining = Math.max(1, (latest.maxBytes || 4000000) - (latest.bytes || 0));
       const extracted = readableText(Math.min(perSource, remaining));
+      // Stop may arrive while the synchronous page walk was running; check it
+      // before appending a page or writing a running-status checkpoint.
+      if (await stopRequested()) {
+        await finishCatalog(latest, 'stopped');
+        return;
+      }
       const url = current;
       const title = (document.title || location.hostname || '').trim();
       const hash = shared ? shared.textHash(extracted.text) : '';

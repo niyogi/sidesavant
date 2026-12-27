@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SideSavant",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "minimum_chrome_version": "116",
   "description": "A page-side assistant powered by SubQ Savant. Chat with any page, strip the clutter, and keep a separate conversation on every tab.",
   "permissions": [

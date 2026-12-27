@@ -75,6 +75,7 @@
     const ids = [];
 
     for (let start = 0; start < list.length; start += AD_CHUNK) {
+      if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
       const chunk = list.slice(start, start + AD_CHUNK);
       if (onProgress) onProgress(Math.min(start + chunk.length, list.length), list.length);
       const timeout = AbortSignal.timeout(60000);

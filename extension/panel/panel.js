@@ -206,6 +206,7 @@
     detecting: false,
     detectAbort: null,
     actionBusy: false,
+    actionAbort: null,
     abort: null,
     lastContextKey: '',
     contextAt: 0,
@@ -661,6 +662,7 @@
         break;
       case 'host:hidden':
         if (window.SideSavantAgent) window.SideSavantAgent.pause();
+        abortStripAds();
         void saveDraft();
         break;
       default:
@@ -2525,6 +2527,7 @@
     state.switching = true;
     try {
       cancelActionDetection();
+      abortStripAds();
       await settleStream();
       await saveHistory();
       await clearComposerDraft();
@@ -2564,6 +2567,7 @@
     state.switching = true;
     try {
       cancelActionDetection();
+      abortStripAds();
       await settleStream();
       await saveHistory();
       state.conversationId = newId();
@@ -3422,17 +3426,31 @@
     }
   }
 
+  function abortStripAds() {
+    if (!state.actionAbort) return;
+    try { state.actionAbort.abort(); } catch (_) { /* noop */ }
+    state.actionAbort = null;
+  }
+
   async function stripAds(chip) {
     if (state.busy || state.sending || state.actionBusy) return;
     if (window.SideSavantAgent && window.SideSavantAgent.isBusy()) {
       toast('Finish or stop the page task first.');
       return;
     }
+    const controller = new AbortController();
+    const originConversationId = state.conversationId;
+    state.actionAbort = controller;
     state.actionBusy = true;
+    updateSendState();
+    const cancelled = () => controller.signal.aborted
+      || state.conversationId !== originConversationId;
     try {
       if (!(await ensureKey())) return;
+      if (cancelled()) return;
       setChipBusy(chip, true, 'Reading ads');
       const collected = await request('page:ad-candidates', 'page:ad-candidates', {}, 15000);
+      if (cancelled()) return;
       if (!collected) {
         toast('The page did not respond. Try again.');
         return;
@@ -3445,14 +3463,17 @@
         meta: collected.meta,
         candidates: collected.candidates,
         snap: SubQ.snap,
+        signal: controller.signal,
         onProgress: (done, total) => setChipBusy(chip, true, 'Reading ' + done + '/' + total),
       });
+      if (cancelled()) return;
       if (!ids.length) {
         toast('Snap found nothing worth removing.');
         return;
       }
       setChipBusy(chip, true, 'Removing');
       const result = await request('page:hide', 'page:hide-result', { ids, scanId: collected.scanId }, 8000);
+      if (cancelled()) return;
       if (result && result.stale) {
         toast('The page changed while Snap was reading it. Try again.');
         return;
@@ -3475,10 +3496,13 @@
         }
       });
     } catch (error) {
+      if (cancelled() || (error && error.name === 'AbortError')) return;
       handleError(error, 'Could not strip ads', () => { void stripAds(chip); });
     } finally {
+      if (state.actionAbort === controller) state.actionAbort = null;
       state.actionBusy = false;
       setChipBusy(chip, false);
+      updateSendState();
     }
   }
 
@@ -3603,7 +3627,7 @@
     const hasContent = els.input.value.trim().length > 0 || state.attachments.length > 0;
     els.sendBtn.disabled = !hasContent || state.busy || state.detecting;
     els.sendBtn.hidden = state.busy;
-    els.stopBtn.hidden = !state.busy;
+    els.stopBtn.hidden = !(state.busy || state.actionBusy);
     updateContextMeter();
   }
 
@@ -6294,6 +6318,7 @@
 
   els.stopBtn.addEventListener('click', () => {
     if (state.abort) state.abort.abort();
+    abortStripAds();
   });
 
   if (els.pageExclude) {

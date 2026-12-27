@@ -69,6 +69,7 @@ function storageArea(name) {
 const removedListeners = [];
 const storageChangedListeners = [];
 const messageListeners = [];
+const removeCalls = [];
 globalThis.chrome = {
   runtime: {
     id: 'testid',
@@ -88,7 +89,7 @@ globalThis.chrome = {
   tabs: {
     query: async () => [{ id: 1 }],
     onRemoved: { addListener(fn) { removedListeners.push(fn); } },
-    remove: async () => { throw new Error('No tab with id'); },
+    remove: async (tabId) => { removeCalls.push(tabId); throw new Error('No tab with id'); },
     create: async () => ({}),
     get: async () => ({}),
     sendMessage: async () => ({}),
@@ -212,4 +213,58 @@ assert.equal(probeMessage.message.payload.metaOnly, true);
 assert.equal(probeResponse.text, '');
 console.log('  ok  metadata-only tab probes forward metaOnly without extraction');
 
-console.log('\n5 background tests passed.');
+// 6. Closing the owner tab stops and removes its harvest record and flags.
+mem.session['sidesavant:harvest-tabs'] = {
+  ...(mem.session['sidesavant:harvest-tabs'] || {}),
+  '105': { runId: 'hr2', at: Date.now() },
+};
+const ownerOldAt = Date.now() - 1000;
+mem.local['sidesavant:catalog:105'] = {
+  runId: 'hr2',
+  sessionId: 'sess-race',
+  status: 'running',
+  ownerTab: 106,
+  nextUrl: 'https://x/2',
+  pages: [{ url: 'https://x/1', title: 'One', text: 'secret', chars: 6, hash: 'h2' }],
+  updatedAt: ownerOldAt,
+};
+mem.local['sidesavant:catalog-stop:105'] = { runId: 'hr2', at: ownerOldAt };
+mem.local['sidesavant:catalog-pause:105'] = { runId: 'hr2', at: ownerOldAt };
+for (const listener of removedListeners) listener(106);
+await waitFor(
+  () => !('sidesavant:catalog:105' in mem.local)
+    && !('sidesavant:catalog-stop:105' in mem.local)
+    && !('sidesavant:catalog-pause:105' in mem.local),
+  'owner-closed harvest cleanup'
+);
+assert.equal(removeCalls.includes(105), true);
+console.log('  ok  closing the owner tab removes its harvest record and flags');
+
+// 7. Starting a harvest refuses if the owner tab closed while the harvest tab
+// was loading.
+globalThis.chrome.tabs.create = async () => ({ id: 205 });
+globalThis.chrome.tabs.get = async (id) => {
+  if (Number(id) === 107) throw new Error('No tab with id');
+  return { id };
+};
+const startMessages = [];
+globalThis.chrome.tabs.sendMessage = async (tabId, message) => {
+  startMessages.push({ tabId, type: message && message.type });
+  return { ok: true };
+};
+let startResponse = null;
+for (const listener of messageListeners) {
+  listener(
+    { type: 'sidesavant:harvest-start', payload: { startUrl: 'https://x.test/', ownerTab: 107 } },
+    { id: 'testid', url: 'chrome-extension://testid/panel/panel.html' },
+    (value) => { startResponse = value; }
+  );
+}
+await waitFor(() => startResponse && startResponse.ok === false, 'owner-closed harvest start');
+assert.equal(startResponse.error, 'owner-closed');
+assert.equal('sidesavant:catalog:205' in mem.local, false);
+assert.equal(removeCalls.includes(205), true);
+assert.equal(startMessages.some((entry) => entry.tabId === 205 && entry.type === 'sidesavant:catalog-run'), false);
+console.log('  ok  harvest start refuses when the owner tab is already closed');
+
+console.log('\n7 background tests passed.');
