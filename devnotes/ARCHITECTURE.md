@@ -26,9 +26,9 @@ The design follows one split of responsibility:
 | Content script | `common/prefs.js`, `common/ads.js`, `common/actions.js`, `common/context.js`, `common/crawl.js`, `content/content.js`; matches `http://*/*`, `https://*/*`, `file:///*`, `run_at: document_idle`, `all_frames: false` |
 | Toolbar action | `action` with icons and title "Open SideSavant (⌥S)"; no popup, so `chrome.action.onClicked` fires |
 | Command | `toggle-panel`, suggested key `Alt+S` for both `default` and `mac` |
-| Web-accessible resource | `panel/panel.html`, exposed to `http://*/*`, `https://*/*`, and `file:///*` |
+| Web-accessible resource | `panel/panel.html` and `fonts/*.woff2`, exposed to `http://*/*`, `https://*/*`, and `file:///*` |
 | Options page | `options_ui.page: onboarding/onboarding.html`, `open_in_tab: true` |
-| Permissions | `storage`, `activeTab`, `scripting` |
+| Permissions | `storage`, `unlimitedStorage`, `activeTab`, `scripting` |
 | Host permissions | `https://api.subq.ai/*`, `http://*/*`, `https://*/*` |
 | Icons | `icons/icon16|32|48|128.png` |
 
@@ -51,8 +51,10 @@ the iframe element, its `src`, or its `contentWindow`. The iframe is an
 extension page, which is why it can use `chrome.storage` and call
 `api.subq.ai` directly (the manifest host permission applies to it).
 
-The service worker is deliberately thin: it holds no chat state and makes no
-SubQ calls. Chrome can suspend it at any time without affecting an open panel.
+The service worker holds no chat state, but it does proxy content-script Snap
+calls (page-load automation and ad detection) and owns browser operations such
+as tab harvesting, history writes, and per-tab storage cleanup. Chrome can
+suspend it at any time without affecting an open panel.
 
 ## 2. Panel lifecycle
 
@@ -113,6 +115,9 @@ On show, the host posts `host:shown`; the panel focuses the composer. On hide
 it posts `host:hidden`. The panel's close button and Escape handling send
 `panel:close` to the host. Page-side Escape closes the panel only when it is
 open. The panel requests page context itself on boot (`ensureContext`) and caches it for 2.5 s.
+If the page removes `#sidesavant-panel-host`, the next show rebuilds it as long
+as this extension context still owns the page (a superseded old context refuses
+to rebuild).
 
 Quick actions and suggested-reply chips call `send()` with their own text and
 do not consume the composer draft or attachment tray; only explicit composer
@@ -219,7 +224,8 @@ Host → panel (`panel.js` handles these):
 The page itself is never a party to this bridge: the host reads and mutates
 the page DOM on the panel's behalf. The panel's SubQ calls go directly to
 `api.subq.ai` over `fetch`; the content script's on-load automation goes
-through the worker proxy described below.
+through the worker proxy described below. MCP requests go to the user-configured
+servers, and Stack link sources are fetched from the URL the user added.
 
 ## 4. Storage
 
@@ -229,7 +235,7 @@ All keys are namespaced with `sidesavant:`. There is no server-side storage.
 
 | Key | Written by | Contents |
 | --- | --- | --- |
-| `sidesavant:apiKey` | `panel/api.js` (`KEY_STORAGE`), used by panel settings and onboarding | SubQ API key string. The only secret. |
+| `sidesavant:apiKey` | `panel/api.js` (`KEY_STORAGE`), used by panel settings and onboarding | SubQ API key string. MCP header values are also secrets (in `sidesavant:mcpServers`). |
 | `sidesavant:panelWidth` | `content/content.js` | Last dragged panel width in px. Global, not per tab. |
 | `sidesavant:attachments:<tabId>` | `panel/panel.js` | Attachment tray for that tab: `{ id, name, type, size, kind, text | dataUrl }[]`. Persisted tray is trimmed to stay under 3 MB (byte estimate). |
 | `sidesavant:autoHideAds`, `sidesavant:autoLegalSummary` | `common/prefs.js` | Opt-in automatic page actions (default false). |
@@ -237,12 +243,14 @@ All keys are namespaced with `sidesavant:`. There is no server-side storage.
 | `sidesavant:prefsSurveyed` | `common/prefs.js` | The first-run preference survey has been completed. |
 | `sidesavant:mount:<mountId>` | `content/content.js` | `{ token, at }` written before the iframe loads; the panel's boot-time check. Removed with the tab. |
 | `sidesavant:history` | `panel/panel.js` | Archived conversations for the history sheet: `{ id, title, url, domain, messages, createdAt, updatedAt, bytes }[]`, capped at 30 records / ~3 MB. Visible turns only. |
+| `sidesavant:mcpServers` | `panel/mcp.js` | User-configured remote MCP endpoints and their headers (header values are secrets). |
+| `sidesavant:prompts`, `sidesavant:textSize` | `panel/panel.js` | Saved prompts and the panel type scale. |
 
 ### `chrome.storage.session` (in memory, cleared when the browser exits)
 
 | Key | Written by | Contents |
 | --- | --- | --- |
-| `sidesavant:chat:<tabId>` | `panel/panel.js` | `{ messages, updatedAt }`. Kept: the last 2 hidden page-context messages and the last 24 visible messages. |
+| `sidesavant:chat:<tabId>` | `panel/panel.js` | `{ id, messages, excludePage, historySuppressed, updatedAt }`. Kept: the last 2 hidden page-context messages and the last 40 visible messages (matching the history archive; restore also merges older archived turns). `historySuppressed` stops a cleared conversation from being re-archived after reload. |
 | `sidesavant:draft:<tabId>` | `panel/panel.js` | Composer draft string, saved 400 ms after typing stops and removed when empty. |
 
 `<tabId>` is the tab id obtained by the content script from the background
@@ -322,7 +330,7 @@ except to inject `content.js` when it is missing.
   `z-index: 2147483647` does not win. The panel has no mitigation for this.
 - **Session history is per tab id.** `sidesavant:chat:<tabId>` follows the
   tab, not the page: navigating within a tab keeps the conversation (the page
-  context is refreshed when URL, title, or text length changes), while a
+  context is refreshed when URL, title, or content hash changes), while a
   duplicated, restored, or newly opened tab gets a new id and an empty
   conversation. `background.js` removes the per-tab session and attachment
   keys when a tab closes; fallback mount ids (`m<token>`) used when the
@@ -364,11 +372,12 @@ The panel adds page context and submits when idle, or appends to the composer
 when busy.
 
 **MCP tools.** The read-only policy in `common/actions.js` splits tool names into
-words (snake/kebab/dotted/camelCase) and never lets a remote server's
-`readOnlyHint` override a write-shaped word or a destructive hint; write-shaped
-tools always go through the confirmation card. The policy is unit-tested in
-`scripts/smoke.mjs`, and `scripts/mcp.test.mjs` covers the transport's
-`MCP-Protocol-Version` header and re-initialization. Suggestion and tool-call
+words (snake/kebab/dotted/camelCase) and requires a locally read-shaped first
+word with no write-shaped word to skip confirmation. Remote `readOnlyHint` and
+`destructiveHint` annotations can only add caution; they never whitelist a tool.
+The policy is unit-tested in `scripts/smoke.mjs`, and `scripts/mcp.test.mjs`
+covers the transport's `MCP-Protocol-Version` header, re-initialization, and
+session invalidation when an existing server config is re-imported. Suggestion and tool-call
 blocks are parsed by `common/protocol.js` (markers inside code fences are inert);
 `scripts/protocol.test.mjs` covers that parser.
 

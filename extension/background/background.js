@@ -77,12 +77,12 @@ async function injectContent(tabId) {
 // (chrome://, the Web Store, the PDF viewer, file:// without file access) makes
 // sendMessage reject with a lastError; the panel turns that into a permission
 // or injection offer. One tab failing never affects another.
-async function collectPage(tabId, maxChars) {
+async function collectPage(tabId, maxChars, metaOnly) {
   let reply;
   try {
     reply = await chrome.tabs.sendMessage(tabId, {
       type: 'sidesavant:collect-page',
-      payload: { maxChars },
+      payload: { maxChars, metaOnly: Boolean(metaOnly) },
     });
   } catch (error) {
     void chrome.runtime.lastError;
@@ -473,11 +473,12 @@ async function runIsCurrent(tabId, run) {
   return Boolean(entry && entry.runId === run.runId);
 }
 
-async function closeHarvestTab(tabId) {
+async function closeHarvestTab(tabId, expectedRunId) {
   if (!(await isHarvestTab(tabId))) return false;
   // Never close a tab because of a run record from an earlier session: the
   // tab id may now belong to something else entirely.
   const run = await localGet(CATALOG_KEY + tabId);
+  if (expectedRunId && (!run || run.runId !== expectedRunId)) return false;
   if (!(await runIsCurrent(tabId, run))) return false;
   try {
     await chrome.tabs.remove(tabId);
@@ -573,7 +574,14 @@ async function startHarvest(payload, panelTabId) {
   // ownerTab is the panel's tab id: the run record is keyed by the harvest
   // tab, so the id travels with the run. Fall back to the sender's tab for a
   // panel that does not send it yet.
-  const ownerTab = request.ownerTab != null ? request.ownerTab : panelTabId;
+  const rawOwner = request.ownerTab == null || request.ownerTab === '' ? NaN : Number(request.ownerTab);
+  const ownerTab = Number.isInteger(rawOwner) && rawOwner >= 0 ? rawOwner : panelTabId;
+  // The owner tab can close while this tab is loading; do not start a run that
+  // no panel can ever consume.
+  if (ownerTab != null && !(await tabExists(Number(ownerTab)))) {
+    await closeHarvestTab(tab.id);
+    return { ok: false, error: 'owner-closed' };
+  }
   // The loading tab may have resumed an old record before the stamp check in
   // content.js could see this session's id. Clear a foreign one once more
   // right before handing the new run over.
@@ -652,6 +660,26 @@ async function forceStopRun(tabId, runId, reason = 'stopped') {
   }
 }
 
+// Refresh a running harvest's updatedAt without clobbering a newer page write
+// from the harvest tab (compare-and-retry, like forceStopRun).
+async function touchRun(tabId, runId) {
+  const key = CATALOG_KEY + tabId;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const run = await localGet(key);
+    if (!run || run.status !== 'running') return;
+    if (runId && run.runId !== runId) return;
+    const seenAt = Number(run.updatedAt) || 0;
+    await sleep(20);
+    const current = await localGet(key);
+    if (!current || current.status !== 'running') return;
+    if (runId && current.runId !== runId) return;
+    if ((Number(current.updatedAt) || 0) !== seenAt) continue;
+    current.updatedAt = Date.now();
+    await localSet(key, current);
+    return;
+  }
+}
+
 async function pauseHarvest(payload) {
   const tabId = await findHarvestTab(payload);
   if (tabId == null) return { ok: false, error: 'no-run' };
@@ -661,6 +689,9 @@ async function pauseHarvest(payload) {
   if (paused) {
     await localSet(CATALOG_PAUSE_KEY + tabId, { runId: String(request.runId || ''), at: Date.now() });
   } else {
+    // Refresh the run timestamp before waking the paused content script so a
+    // pause longer than CATALOG_RESUME_MAX_MS is still a valid resume.
+    await touchRun(tabId, String(request.runId || ''));
     await localRemove(CATALOG_PAUSE_KEY + tabId);
   }
   return { ok: true, tabId, paused };
@@ -821,7 +852,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
     const maxChars = Number(payload.maxChars) > 0 ? Number(payload.maxChars) : undefined;
-    collectPage(tabId, maxChars)
+    collectPage(tabId, maxChars, Boolean(payload.metaOnly))
       .then((result) => sendResponse(result))
       .catch(() => sendResponse({ ok: false, tabId, error: 'no-reply' }));
     return true;
@@ -910,8 +941,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 // A catalog run is owned by the panel tab that started it, but the record is
 // keyed by the harvest tab. When the owner closes, nothing will ever consume
-// the run again: end it honestly so the storage listener closes the harvest
-// tab, and close a paused one directly (its record already looks finished).
+// the run again: stop it, close the harvest tab, and delete its run records.
 async function releaseOwnedRuns(ownerTabId) {
   const all = await localAll();
   for (const [key, run] of Object.entries(all)) {
@@ -922,13 +952,23 @@ async function releaseOwnedRuns(ownerTabId) {
     // A record from an older session may share the reused owner id; leave it
     // to the boot sweep instead of overwriting whatever now lives at its key.
     if (!(await runIsCurrent(harvestTabId, run))) continue;
-    const paused = Boolean(all[CATALOG_PAUSE_KEY + harvestTabId]);
     if (!run.status || run.status === 'running') {
       // The harvest tab can write a page while we decide; only stop the run
       // that was read, never a newer one that took over the same tab id.
       await forceStopRun(harvestTabId, run.runId, 'owner-closed');
     }
-    if (paused) await closeHarvestTab(harvestTabId);
+    const live = await localGet(CATALOG_KEY + harvestTabId);
+    if (live && live.runId !== run.runId) continue;
+    await closeHarvestTab(harvestTabId, run.runId);
+    const liveAfter = await localGet(CATALOG_KEY + harvestTabId);
+    if (liveAfter && liveAfter.runId !== run.runId) continue;
+    // Nothing remains to consume this run: do not retain harvested page text in
+    // local storage after the owner tab is gone.
+    await localRemove([
+      CATALOG_KEY + harvestTabId,
+      CATALOG_STOP_KEY + harvestTabId,
+      CATALOG_PAUSE_KEY + harvestTabId,
+    ]);
   }
 }
 

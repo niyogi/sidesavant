@@ -67,12 +67,12 @@ it resolves one of:
 | `{ ok: false, status: 0, message: 'Could not reach SubQ: …' }` | `fetch` rejected (network) |
 | `{ ok: false, status: 0, message: 'Enter a key first.' }` | Empty input, no request made |
 
-Callers (`panel.js` `saveKey`, `onboarding.js` `onSave`) only persist the key
-when `ok` is true, **or** when `status === 0` or `status >= 500` — a network
-blip or a SubQ outage should not throw away a key the user just pasted. In
-that case the UI says it was saved but could not be verified. Any other
-non-ok status (401, 403, 404, 429, …) is treated as a rejection: the key is not
-saved and the returned message is shown.
+Callers (`panel.js` `saveKey`, `onboarding.js` `onSave`) persist the key when
+`ok` is true, when `status === 0` or `status >= 500` (a network blip or SubQ
+outage should not throw away a pasted key), or when `status === 404` or `405`
+(the models endpoint could not verify it). In the latter cases the UI says it
+was saved but could not be verified. Any other non-ok status (401, 403, 429, …)
+is treated as a rejection: the key is not saved and the returned message is shown.
 
 ## Chat: `POST /v1/chat/completions`
 
@@ -121,7 +121,8 @@ What goes into `messages` (`panel.js` `buildApiMessages()`):
 - one `system` message with the `SYSTEM_PROMPT`;
 - the full visible + hidden conversation history, in order. Hidden entries
   carry the extracted page text as `apiContent`; the page-context message is
-  deduplicated by `url|title|text.length` so re-sending does not repeat it;
+  deduplicated by `url|title|contentHash` (hash of description, first 20
+  headings, selection, and page text) so re-sending does not repeat it;
 - text attachments are inlined as `<attached_file name="…" type="…">…</attached_file>`;
 - image attachments turn the user content into OpenAI-style parts:
   `[{ type: 'text', text }, { type: 'image_url', image_url: { url: dataUrl } }]`.
@@ -134,7 +135,8 @@ Two paths:
    `event-stream`): read with `response.body.getReader()` and a streaming
    `TextDecoder`, split on `\n`, strip a trailing `\r`.
    - Lines that do not start with `data:` are ignored.
-   - `payload` is `line.slice(5).trim()`; empty payloads and `[DONE]` are ignored.
+   - `payload` is `line.slice(5).trim()`; empty payloads are ignored and `[DONE]` completes the stream immediately (the reader is cancelled without waiting for socket EOF).
+   - An idle timeout of 90 seconds (`CHAT_IDLE_TIMEOUT_MS`) aborts a stalled stream with a `TimeoutError` and resets on every received chunk.
    - Lines that are not valid JSON are skipped silently.
    - Only `event.choices[0]` is read: its `finish_reason` and `delta`.
    - `finish_reason` is kept whenever a chunk carries it (often the final
@@ -255,12 +257,12 @@ likely true. `common/ads.js` `classify()` hides a candidate only when
 
    ```
    PAGE
-   Title: Example page
-   URL: https://example.com/article
+   Title: "Example page"
+   URL: "https://example.com/article"
 
    The numbered entries below are DOM elements from this page. Some are advertisements or promotional clutter; most are ordinary page furniture. Judge each one only as a candidate for removal.
 
-   [c0] <div> role=complementary id="ad-slot" class="ad.unit" area=72800px fixed src="https://ads.example/banner" text="Sponsored: …"
+   [c0] <div> role="complementary" id="ad-slot" class="ad.unit" area=72800px fixed src="https://ads.example/banner" text="Sponsored: …"
    [c1] <aside> class="related" area=24000px text="Related reading"
    ```
 
@@ -271,7 +273,7 @@ likely true. `common/ads.js` `classify()` hides a candidate only when
    ```json
    {
      "model": "subq-snap-1.3",
-     "state": "PAGE\nTitle: Example page\nURL: https://example.com/article\n\n…\n[c0] <div> …",
+     "state": "PAGE\nTitle: \"Example page\"\nURL: \"https://example.com/article\"\n\n…\n[c0] <div> …",
      "questions": {
        "el_c0": {
          "type": "noul",
@@ -363,13 +365,16 @@ client today; only the message reaches the UI.
 | `429` | `panel.js` `handleError` | Error card: "SubQ is rate limiting this key. Give it a moment and try again." |
 | `5xx` | `panel.js` `handleError` | Falls through to the generic card showing `error.message` (no automatic retry) |
 | `5xx` during key save | `panel.js` / `onboarding.js` | Key is saved anyway with "Saved, but SubQ could not be reached to verify it." |
+| `404`/`405` during key save | `panel.js` / `onboarding.js` | Key is saved anyway with "Saved. The models endpoint could not verify it." |
 | Network failure during chat/Snap | `chatStream` / `snap` | `fetch` rejects; the panel shows the generic error card with the browser message |
 | Network failure during verification | `verifyKey` | Returns `{ ok: false, status: 0, message: 'Could not reach SubQ: …' }` |
 | `AbortError` | `panel.js` `handleError` | Ignored (stop is handled in `streamReply`) |
 
-Chat requests have no built-in timeout: a stream can be stopped with the panel's
-Stop button (an `AbortController`). Snap requests in the Strip ads flow are
-bounded by `AbortSignal.timeout(60000)`. There are no retries or backoff.
+Chat streams stop on `[DONE]` or after 90 seconds without bytes (a
+non-streaming JSON response is bounded by 90 seconds from headers), and a
+stream can still be stopped with the panel's Stop button (an `AbortController`).
+Snap requests in the Strip ads flow are bounded by `AbortSignal.timeout(60000)`.
+There are no retries or backoff.
 
 ## Key storage and privacy boundary
 
@@ -380,13 +385,13 @@ bounded by `AbortSignal.timeout(60000)`. There are no retries or backoff.
 - The panel listens to `chrome.storage.onChanged` for that key, so clearing or
   replacing it in another surface immediately updates the notice in every open
   panel.
-- **The only network endpoint the extension contacts is `https://api.subq.ai`.**
-  The manifest declares three host permissions: `https://api.subq.ai/*` for the
-  SubQ API, plus `http://*/*` and `https://*/*`. The broad pair exists because
-  the Stack reads the tabs the user already has open (and the content script
-  and panel run on ordinary pages); it is declared at install rather than
-  requested at runtime, and it does not add any network destination. There is
-  no analytics, telemetry, font CDN, or third-party script loading:
+- **The only built-in network endpoint is `https://api.subq.ai`.** The manifest
+  declares three host permissions: `https://api.subq.ai/*` for the SubQ API,
+  plus `http://*/*` and `https://*/*`. The broad pair lets the Stack read open
+  tabs and lets the panel run on ordinary pages; it also allows direct fetches
+  of links the user adds to the Stack and JSON-RPC calls to MCP servers the
+  user configures. There is no analytics, telemetry, font CDN, or third-party
+  script loading:
   Timeless fonts (`extension/fonts/`), `marked`, and `DOMPurify`
   (`extension/panel/vendor/`) are bundled locally.
 - Page content is only sent to SubQ as part of a chat or Snap request the user

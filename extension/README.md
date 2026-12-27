@@ -23,12 +23,13 @@ Open it with the toolbar **S** icon or **⌥S / Alt+S**.
   navigate and continue. Savant plans each step, Snap picks the element, and
   risky actions wait for confirmation.
 - **Local by design.** The API key, chat history, drafts, and attachments stay
-  in `chrome.storage` in this browser. The only network endpoint is
-  `https://api.subq.ai`.
+  in `chrome.storage` in this browser. SubQ requests go only to
+  `https://api.subq.ai`; links you add to the Stack are fetched from their own
+  URL, and MCP tools contact servers you configure.
 - **Per-tab.** Each tab gets its own panel frame, conversation, draft, and
   attachment tray.
-- **Opt-in automation.** Choose whether the panel hides ads and translates
-  legalese when it opens, and exclude sites you would rather it left alone.
+- **Opt-in automation.** Choose whether SideSavant hides ads and translates
+  legalese as pages load, and exclude sites you would rather it left alone.
 
 ## Install (unpacked)
 

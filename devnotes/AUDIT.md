@@ -215,7 +215,7 @@ token would be delivered to the new origin. Use
 `chrome.runtime.getURL('')` as `targetOrigin` for host→panel, and check
 `event.origin` in both handlers as defence in depth.
 
-**R8. Key verification can reject a perfectly valid key.**
+**R8. Key verification can reject a perfectly valid key.** *(Superseded: `saveKey` and onboarding now also save on 404/405 with a verification notice — see `devnotes/SUBQ_API.md`.)*
 `panel/api.js:93-105` verifies with `GET /v1/models`; any non-2xx other than
 network/5xx is treated as a rejection and the key is not saved
 (`panel/panel.js:563-576`, `onboarding/onboarding.js:44-60`). If that endpoint
@@ -332,10 +332,12 @@ only for elements that already scored.
 - Manifest is valid JSON; every icon, font, script, stylesheet and the
   web-accessible `panel/panel.html` exists and is a valid file.
 - No remote assets: fonts, `marked` (v12.0.2) and `DOMPurify` are local; the
-  only network endpoint is `https://api.subq.ai`.
-- Permissions match usage: `storage`, `activeTab`, `scripting` and the
-  `api.subq.ai` host permission cover everything used; no `tabs`/`sidePanel`
-  permission is needed (`chrome.tabs.query` only reads `tab.id`).
+  only built-in network endpoint is `https://api.subq.ai` (user-configured MCP
+  servers and user-added Stack links are the exceptions).
+- Permissions match usage: `storage`, `unlimitedStorage`, `activeTab`,
+  `scripting` and the `api.subq.ai` host permission cover everything used; no
+  `tabs`/`sidePanel` permission is needed (`chrome.tabs.query` only reads
+  `tab.id`).
 - No `default_popup`, so `action.onClicked` fires; `commands` wakes the
   service worker; the `sidesavant:whoami` response is synchronous and needs no
   `return true`.

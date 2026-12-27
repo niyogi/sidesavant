@@ -428,7 +428,7 @@
   // exits while IndexedDB does not. A manifest carries the epoch it was
   // written under; a document belongs to its owner tab's manifest.
 
-  async function ensureEpoch() {
+  async function createEpoch() {
     const existing = await storageGet(EPOCH_KEY);
     if (typeof existing === 'string' && existing) return { epoch: existing, fresh: false };
     const candidate = uuid();
@@ -438,6 +438,20 @@
     const settled = await storageGet(EPOCH_KEY);
     if (typeof settled !== 'string' || !settled) return { epoch: '', fresh: false };
     return { epoch: settled, fresh: settled === candidate };
+  }
+
+  async function ensureEpoch() {
+    // Serialize the read/create/read-back across panels so two panels booting
+    // together cannot both claim a different fresh epoch.
+    const locks = typeof navigator !== 'undefined' && navigator && navigator.locks;
+    if (locks && typeof locks.request === 'function') {
+      try {
+        return await locks.request('sidesavant:epoch-init', createEpoch);
+      } catch (_) {
+        /* fall through to the unlocked path */
+      }
+    }
+    return createEpoch();
   }
 
   async function sweepEpoch() {
@@ -456,6 +470,12 @@
         const owner = key.slice(MANIFEST_PREFIX.length);
         if (value && typeof value === 'object' && value.epoch === epoch) {
           liveOwners.set(owner, value);
+        } else if (value && typeof value === 'object' && (Number(value.createdAt) || 0) >= sweepStart) {
+          // A panel that booted concurrently may have written this manifest
+          // under its own candidate epoch. Adopt it instead of deleting it.
+          const adopted = { ...value, epoch };
+          liveOwners.set(owner, adopted);
+          await storageSet(MANIFEST_PREFIX + owner, adopted);
         } else {
           staleOwners.add(owner);
           await storageRemove(key);

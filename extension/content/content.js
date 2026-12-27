@@ -870,7 +870,7 @@
       }
       .label {
         position: fixed; background: #141311; color: #faf9f6;
-        font: 10px/1.2 -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif;
+        font: 10px/1.2 'Timeless Sans', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif;
         padding: 3px 6px; border-radius: 5px; white-space: nowrap;
         max-width: 260px; overflow: hidden; text-overflow: ellipsis;
         pointer-events: none;
@@ -1725,13 +1725,32 @@
   // the next load can resume exactly where this one stopped.
   const NEXT_LABEL = /^(next|next page|older|more|continue|→|›|»)$/i;
 
-  // What the harvest may follow from this page. In pages mode only
-  // pagination links count, so a catalog run cannot wander into the site's
-  // navigation. In items mode item links come from the main content, with
-  // pagination still first in line.
+  // What the harvest may follow from this page. In pages mode only pagination
+  // links count, so a catalog run cannot wander into the site's navigation. In
+  // items mode the main content links are collected from the starting page
+  // only: later pages are the items themselves and their links are not
+  // followed.
   function collectCatalogLinks(mode, first) {
     const links = [];
     try {
+      if (mode === 'items') {
+        if (!first) return links;
+        const root = document.querySelector('main, [role="main"], article') || document.body;
+        for (const anchor of root.querySelectorAll('a[href]')) {
+          if (links.length >= CATALOG_MAX_LINKS) break;
+          // Ignore page chrome inside the chosen root, but keep links in the
+          // header/footer of an article card (common on listing pages).
+          const chrome = anchor.closest(BOILERPLATE_SELECTOR);
+          if (chrome && chrome !== root && root.contains(chrome)
+            && !(chrome.matches('header, footer') && chrome.closest('article'))) continue;
+          if (anchor.matches && anchor.matches('a[rel~="next"]')) continue;
+          const label = (anchor.textContent || '').replace(/\s+/g, ' ').trim();
+          const aria = (anchor.getAttribute('aria-label') || '').trim();
+          if (NEXT_LABEL.test(label) || NEXT_LABEL.test(aria)) continue;
+          links.push(anchor.getAttribute('href'));
+        }
+        return links;
+      }
       const next = document.querySelector('link[rel~="next"], a[rel~="next"]');
       if (next) links.push(next.getAttribute('href'));
       for (const anchor of document.querySelectorAll('a[href]')) {
@@ -1740,17 +1759,16 @@
         const aria = (anchor.getAttribute('aria-label') || '').trim();
         if (NEXT_LABEL.test(label) || NEXT_LABEL.test(aria)) links.push(anchor.getAttribute('href'));
       }
-      if (mode === 'items' && first) {
-        const root = document.querySelector('main, [role="main"], article') || document.body;
-        for (const anchor of root.querySelectorAll('a[href]')) {
-          if (links.length >= CATALOG_MAX_LINKS) break;
-          links.push(anchor.getAttribute('href'));
-        }
-      }
     } catch (_) {
       /* no links */
     }
     return links;
+  }
+
+  async function stopRequested() {
+    if (tabId == null) return false;
+    const got = await localGet(CATALOG_STOP_KEY + tabId);
+    return Boolean(got && got[CATALOG_STOP_KEY + tabId]);
   }
 
   async function catalogHarvest(run) {
@@ -1777,6 +1795,10 @@
       const currentRun = await readCatalogRun();
       if (!currentRun || currentRun.runId !== latest.runId || currentRun.status !== 'running') return;
       Object.assign(latest, currentRun);
+      if (await stopRequested()) {
+        await finishCatalog(latest, 'stopped');
+        return;
+      }
 
       const lib = crawlLib();
       const maxMs = lib ? lib.CATALOG_MAX_MS : 600000;
@@ -1819,6 +1841,12 @@
       const perSource = shared ? shared.PER_SOURCE_MAX_CHARS : 1000000;
       const remaining = Math.max(1, (latest.maxBytes || 4000000) - (latest.bytes || 0));
       const extracted = readableText(Math.min(perSource, remaining));
+      // Stop may arrive while the synchronous page walk was running; check it
+      // before appending a page or writing a running-status checkpoint.
+      if (await stopRequested()) {
+        await finishCatalog(latest, 'stopped');
+        return;
+      }
       const url = current;
       const title = (document.title || location.hostname || '').trim();
       const hash = shared ? shared.textHash(extracted.text) : '';
@@ -1899,6 +1927,15 @@
         await finishCatalog(finalRun, 'stopped');
         return;
       }
+      // A pause can last longer than CATALOG_RESUME_MAX_MS. Refresh the
+      // checkpoint timestamp right before leaving so the next page load does
+      // not mistake an explicit resume for a stale run.
+      try {
+        await writeCatalogRun(finalRun);
+      } catch (_) {
+        await finishCatalog(finalRun, 'storage');
+        return;
+      }
       location.href = finalRun.nextUrl || next;
     } catch (_) {
       const latest = await readCatalogRun();
@@ -1931,7 +1968,10 @@
       const stamp = await ensureSessionId();
       const foreign = Boolean(run.sessionId && stamp && run.sessionId !== stamp);
       const updatedAt = Number(run.updatedAt) || Number(run.startedAt) || 0;
-      if (foreign || !updatedAt || Date.now() - updatedAt > CATALOG_RESUME_MAX_MS) {
+      const pauseRecord = tabId != null ? await localGet(CATALOG_PAUSE_KEY + tabId) : null;
+      const paused = Boolean(pauseRecord && (!pauseRecord.runId || pauseRecord.runId === run.runId));
+      const stale = !updatedAt || Date.now() - updatedAt > CATALOG_RESUME_MAX_MS;
+      if (foreign || (stale && !paused)) {
         // A new harvest can start in this reused tab while the page loads:
         // only close out the record that was actually judged.
         const latest = await readCatalogRun();
@@ -1947,6 +1987,18 @@
         }
         if (tabId != null) await localRemove(CATALOG_STOP_KEY + tabId);
         return;
+      }
+      // A deliberately paused run can outlive the resume window, and its tab
+      // may reload while paused. Refresh its timestamp and let catalogHarvest
+      // wait for the user's resume instead of marking it stale.
+      if (stale && paused) {
+        const latest = await readCatalogRun();
+        if (!latest || latest.runId !== run.runId) return;
+        try {
+          await writeCatalogRun(latest);
+        } catch (_) {
+          /* catalogHarvest will re-check the record */
+        }
       }
       // The harvest runs in its own tab and the panel showing progress lives in
       // another one: do not open a panel here, just continue across navigation.
@@ -2123,9 +2175,22 @@
   }
 
   function show() {
-    // A host that exists but is no longer in the document was removed by a
-    // newer extension context. Do not rebuild it from this stale one.
-    if (host && !host.isConnected) return;
+    // A host that exists but is no longer in the document was removed either by
+    // the page or by a newer extension context. Only rebuild it when this
+    // context still owns the page.
+    if (host && !host.isConnected) {
+      const newerContext = window.__sideSavant
+        && window.__sideSavant.toggle
+        && window.__sideSavant.toggle !== toggle;
+      if (!alive() || newerContext) return;
+      host = null;
+      shadow = null;
+      frame = null;
+      wrap = null;
+      open = false;
+      panelReady = false;
+      pendingPrompts.length = 0;
+    }
     hidePicker();
     if (!host) buildPanel();
     open = true;
@@ -2150,6 +2215,7 @@
     const now = Date.now();
     if (now - lastToggleAt < 400) return;
     lastToggleAt = now;
+    if (open && host && !host.isConnected) open = false;
     if (open) hide();
     else show();
   }
@@ -2531,12 +2597,16 @@
       }
       // The background fans out to every tab for the Stack's multi-tab
       // sources. Answer with the same payload page:context uses, budgeted to
-      // the per-source ceiling.
+      // the per-source ceiling; metaOnly probes skip the page walk entirely.
       if (message.type === 'sidesavant:collect-page') {
         try {
-          const asked = message.payload && message.payload.maxChars;
-          const payload = contextPayload(true, stackMaxChars(asked));
-          sendResponse({ meta: payload.meta, text: payload.text, stats: payload.stats });
+          const request = message.payload || {};
+          if (request.metaOnly) {
+            sendResponse({ meta: meta(), text: '', stats: null });
+          } else {
+            const payload = contextPayload(true, stackMaxChars(request.maxChars));
+            sendResponse({ meta: payload.meta, text: payload.text, stats: payload.stats });
+          }
         } catch (_) {
           sendResponse({ meta: meta(), text: '', stats: null });
         }

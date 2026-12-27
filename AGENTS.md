@@ -40,8 +40,10 @@ Ownership is split three ways:
 - One API key serves both models. It is stored in `chrome.storage.local`
   under `sidesavant:apiKey`. Never commit a real key; the repo must stay
   key-free.
-- The only network endpoint is `api.subq.ai`. No analytics, telemetry, CDNs,
-  or remote assets.
+- The only built-in network endpoint is `api.subq.ai`. The only other
+  outbound requests are direct fetches of links added to the Stack and JSON-RPC
+  calls to MCP servers the user configures. No analytics, telemetry, CDNs, or
+  remote assets.
 
 ## Security model (do not weaken)
 
@@ -81,19 +83,24 @@ server.
   Stack budget), `sidesavant:stackCalloutSeen` (the first-run Stack callout
   was dismissed), and the preference keys `sidesavant:autoHideAds`,
   `sidesavant:autoLegalSummary`, `sidesavant:excludedDomains`,
-  `sidesavant:prefsSurveyed`
+  `sidesavant:prefsSurveyed`, `sidesavant:prompts` (saved prompts),
+  `sidesavant:textSize`, `sidesavant:mcpServers` (MCP endpoint config and
+  header values)
 - `session`: `sidesavant:chat:<tabId>` (includes a conversation id so history
   recall survives navigation), `sidesavant:draft:<tabId>`,
   `sidesavant:stack:<tabId>` (the Stack manifest; text lives in IndexedDB),
   `sidesavant:epoch` (sweeps old IndexedDB records after a restart),
-  `sidesavant:harvestSeen:<tabId>` (the harvest watermark)
+  `sidesavant:harvestSeen:<tabId>` (the harvest watermark),
+  `sidesavant:harvest-tabs` (active harvest tab map),
+  `sidesavant:session` (browser-session stamp)
 - `background.js` removes the per-tab keys on `tabs.onRemoved` and sweeps
   orphaned per-tab keys and expired staged values on worker boot. An older
   build's `sidesavant:profile` key is deleted on boot; question answers are no
   longer saved.
 
 The product claim is deliberate and must stay true: fully local, no tracking,
-and the only network endpoint is `api.subq.ai`.
+and the only built-in network endpoint is `api.subq.ai` (plus user-configured
+MCP servers and user-added Stack links).
 
 ## Preferences and automatic actions
 
@@ -174,8 +181,10 @@ line `#d8d2c9`, blue `#0834bc`, orange `#d0582f`, green `#3f6a31`, yellow
   assistant prose.
 - **Timeless Sans** (variable) for interface text.
 
-Do not swap these for system or Google fonts. MV3 forbids remote fonts and
-`web_accessible_resources` is not needed for fonts loaded by an extension page.
+Do not swap these for system or Google fonts. MV3 forbids remote fonts; fonts
+loaded by extension pages do not need `web_accessible_resources`, but
+`fonts/*.woff2` is declared because the content script's closed-shadow picker
+and agent highlight UI load them from the page origin.
 
 Taste rules for this project:
 
@@ -191,11 +200,12 @@ Taste rules for this project:
 
 - No remote code, no inline scripts, no `eval`. All scripts are local files.
 - Manifest CSP is the default `script-src 'self'; object-src 'self'`.
-- `permissions`: `storage`, `activeTab`, `scripting`. Host permissions are
-  `https://api.subq.ai/*`, `http://*/*` and `https://*/*`, declared up front:
-  the Stack reads the tabs the user already has open, and there are no
-  optional or runtime-requested permissions. The only network endpoint is
-  still `api.subq.ai`.
+- `permissions`: `storage`, `unlimitedStorage`, `activeTab`, `scripting`. Host
+  permissions are `https://api.subq.ai/*`, `http://*/*` and `https://*/*`,
+  declared up front: the Stack reads the tabs the user already has open, and
+  there are no optional or runtime-requested permissions. The only built-in
+  network endpoint is still `api.subq.ai`, plus user-configured MCP servers and
+  user-added Stack links.
 - Content scripts run on `http`, `https`, and `file` (file needs the user's
   "Allow access to file URLs"). `chrome://` pages, the Web Store, and the PDF
   viewer cannot be injected.

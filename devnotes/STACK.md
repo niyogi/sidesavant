@@ -77,7 +77,11 @@ expanded from IndexedDB at send time only.
 
 Epoch: `sidesavant:epoch` (uuid) lives in `chrome.storage.session`. Records with
 a different epoch are deleted on boot (session clears on browser restart, IDB
-does not). `chrome.tabs.onRemoved` deletes `byOwner` records and the manifest.
+does not). `ensureEpoch()` serializes creation with the Web Lock
+`sidesavant:epoch-init`, and `sweepEpoch()` adopts a manifest created after the
+sweep started instead of deleting it, so two panels booting together cannot
+purge each other's Stack. `chrome.tabs.onRemoved` deletes `byOwner` records and
+the manifest.
 
 ## Message types
 
@@ -104,10 +108,10 @@ Panel ↔ background via `chrome.runtime.sendMessage`:
 | Type | Request | Response |
 | --- | --- | --- |
 | `sidesavant:tabs-list` | `{}` | `{ tabs: [{ tabId, windowId, active, index }] }` (no url/title without the `tabs` permission) |
-| `sidesavant:tab-read` | `{ tabId, maxChars }` | `{ ok, tabId, meta: { url, title, domain }, text, stats, error }` |
+| `sidesavant:tab-read` | `{ tabId, maxChars, metaOnly? }` | `{ ok, tabId, meta: { url, title, domain }, text, stats, error }` |
 
-`sidesavant:tab-read` calls `chrome.tabs.sendMessage(tabId, { type: 'sidesavant:collect-page', payload: { maxChars } })`.
-The content script answers `{ meta, text, stats }` from `contextPayload()`.
+`sidesavant:tab-read` calls `chrome.tabs.sendMessage(tabId, { type: 'sidesavant:collect-page', payload: { maxChars, metaOnly } })`.
+The content script answers `{ meta, text, stats }` from `contextPayload()`; when `metaOnly` is true it returns `{ meta, text: '', stats: null }` without walking the page.
 On `chrome.runtime.lastError` the response is `{ ok: false, error: 'no-access' }`
 and the panel may offer a permission grant (below).
 
@@ -184,15 +188,24 @@ run = { runId, mode, status: 'running'|'stopped'|'done'|'error', origin, startUr
         startedAt, updatedAt, reason }
 ```
 
-Stop flag: `sidesavant:catalog-stop:<tabId>`. Guards: same origin only, 25
-pages default / 100 hard, 4 MB, 10 minutes, canonical-URL plus content-hash
-dedupe, deny-list (`logout|delete|checkout|pay|cart|admin`), pause while the tab
-is hidden, stop on origin or login redirect.
+Stop flag: `sidesavant:catalog-stop:<tabId>`, checked before page extraction and again before appending a page or writing a checkpoint. Pausing writes only
+`sidesavant:catalog-pause:<tabId>`; resuming refreshes the run's `updatedAt`
+before waking the paused content script, so a pause longer than
+`CATALOG_RESUME_MAX_MS` (5 minutes) is not mistaken for a stale run. Closing
+the owner panel tab stops and closes the harvest tab and deletes its catalog,
+stop, and pause records. Guards: same origin only, 25 pages default / 100 hard,
+4 MB, 10 minutes, canonical-URL plus content-hash dedupe, deny-list
+(`logout|delete|checkout|pay|cart|admin`), pause while the tab is hidden, stop
+on origin or login redirect.
 
 ## Privacy and security invariants
 
-- Text leaves the browser only as the single chat request to `api.subq.ai`.
-- Stack text in IndexedDB only; manifests in session storage.
+- Page and Stack text leaves the browser only in SubQ requests (chat or Snap)
+  to `api.subq.ai`. Adding a link fetches that URL directly, and MCP tool calls
+  go to the servers the user configured.
+- Stack text lives in IndexedDB and manifests in session storage. A live
+  harvest run keeps unread page text in its `sidesavant:catalog:<tabId>` record
+  in local storage until the panel reconciles and trims it.
 - The closed shadow root, the mount token and the "no token panel → host" rule
   are unchanged.
 
@@ -221,9 +234,9 @@ Fixes the harness found, applied in `content.js` and `panel.js`:
   `reconcileHarvestPages()` syncs the run record into the stack;
 - `MAX_CONTEXT_CHARS` now derives from `PER_SOURCE_MAX_CHARS` instead of the old 120000.
 
-Not covered by the harness: the optional-permission grant flow (needs a real
-permission prompt), items-mode harvesting (not enabled yet), and a request at the
-full 4M-token ceiling.
+Not covered by that original harness: the optional-permission grant flow (needs
+a real permission prompt), items-mode harvesting (now enabled and the default),
+and a request at the full 4M-token ceiling.
 
 ### Unreadable tabs
 
@@ -304,10 +317,12 @@ until asked). The card stays up half a second after the last source settles so
 ### Harvest modes
 
 The harvest sheet starts in "Links on this page" (items): it reads the main
-content links plus pagination from the page where the run starts and visits
-each once. Discovery happens only on that first page, so a run cannot wander
-off a listing into the rest of the site. "Follow pagination" walks rel=next and
-next-looking anchors across pages. Both keep one run record in storage.local,
+content links from the page where the run starts, visits each once, and never
+follows pagination or page-level navigation/header/footer/aside/search-region
+links from that page. Links in the header/footer of an `<article>` card are
+still treated as item links. Discovery happens only on that first page, so a
+run cannot wander off a listing into the rest of the site. "Follow
+pagination" walks rel=next and next-looking anchors across pages. Both keep one run record in storage.local,
 survive the panel remount on every navigation, and stop at a login, an origin
 change, the page/byte/time caps, or a dead end. Verified in Chrome on a
 six-item listing (the listing plus six items in the stack) and on a four-page

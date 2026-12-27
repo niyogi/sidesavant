@@ -162,4 +162,64 @@ await test('re-initializes on 404 without sending a stale protocol version', asy
   assert.equal(lists[1].version, '2025-06-18');
 });
 
+await test('importJson invalidates the cached session and tool list for an updated server', async () => {
+  const seen = [];
+  const deleted = [];
+  globalThis.fetch = async (url, init) => {
+    const headers = {};
+    for (const [key, value] of Object.entries(init.headers || {})) headers[key.toLowerCase()] = value;
+    if ((init.method || 'GET') === 'DELETE') {
+      deleted.push({ url, session: headers['mcp-session-id'] || null });
+      return new Response('', { status: 204 });
+    }
+    const body = JSON.parse(init.body);
+    const session = headers['mcp-session-id'] || null;
+    seen.push({ url, method: body.method, session });
+    if (body.method === 'initialize') {
+      return jsonResponse(
+        { jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18' } },
+        200,
+        { 'Mcp-Session-Id': session || (url.includes('old') ? 'old-session' : 'new-session') }
+      );
+    }
+    if (body.method === 'notifications/initialized') return new Response('', { status: 202 });
+    if (body.method === 'tools/list') {
+      return jsonResponse({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: { tools: [{ name: session === 'old-session' ? 'old_tool' : 'new_tool' }] },
+      });
+    }
+    return jsonResponse({ jsonrpc: '2.0', id: body.id, result: {} });
+  };
+
+  const added = await MCP.importJson(JSON.stringify({
+    mcpServers: { demo3: { url: 'https://old.test/mcp' } },
+  }));
+  assert.equal(added.ok, true);
+  assert.deepEqual(added.names, ['demo3']);
+  assert.equal((await MCP.connect('demo3')).ok, true);
+  assert.deepEqual(MCP.getTools().filter((tool) => tool.server === 'demo3').map((tool) => tool.name), ['old_tool']);
+
+  const updated = await MCP.importJson(JSON.stringify({
+    mcpServers: { demo3: { url: 'https://new.test/mcp' } },
+  }));
+  assert.equal(updated.ok, true);
+  assert.deepEqual(updated.names, ['demo3']);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(deleted, [{ url: 'https://old.test/mcp', session: 'old-session' }]);
+  const mark = seen.length;
+  assert.equal((await MCP.connect('demo3')).ok, true);
+  assert.equal(seen[mark].method, 'initialize');
+  assert.equal(seen[mark].url, 'https://new.test/mcp');
+  assert.equal(seen[mark].session, null);
+  assert.deepEqual(MCP.getTools().filter((tool) => tool.server === 'demo3').map((tool) => tool.name), ['new_tool']);
+});
+
+await test('invalidate drops cached tools for named servers', async () => {
+  assert.equal(MCP.getTools().some((tool) => tool.server === 'demo3'), true);
+  MCP.invalidate(['demo3']);
+  assert.equal(MCP.getTools().some((tool) => tool.server === 'demo3'), false);
+});
+
 console.log('\n' + passed + ' MCP tests passed.');

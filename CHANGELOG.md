@@ -4,29 +4,64 @@ All notable changes to SideSavant are recorded here. The extension version
 lives in `extension/manifest.json`, and the download package is rebuilt with
 `python3 scripts/build.py`.
 
+## 0.2.2 - harvest ownership and cancellable actions
+
+### Harvest
+
+- Closing the panel tab that started a harvest now stops and closes its harvest tab and deletes the run record, stop flag, and pause flag instead of leaving harvested page text in local storage.
+- Starting a harvest verifies the owner tab still exists after the harvest tab is ready; if it closed, the harvest tab is closed and no run starts.
+- The stop flag is checked before page extraction and again before appending a page or writing a running checkpoint, so Stop does not harvest one more page or overwrite the stopped state.
+
+### Panel
+
+- Strip ads is cancellable from the Stop button and aborts its Snap classification. Hiding the panel, starting a new chat, or recalling history also cancels an in-flight strip, and a late result cannot add action or error cards to a different conversation.
+- Added abort coverage for ad classification.
+
 ## 0.2.1 - hardening and polish
 
 ### Stack and panel
 
 - The Stack picker refreshes its tab list after a five-minute TTL and when tabs are created, updated, or closed; Select all works while rows are still being checked.
 - Quick actions and suggested replies no longer clear the composer draft or attachment tray. Selection prompts, saved prompts, and suggestions append to an existing draft, and recalling a conversation clears the previous draft and attachments.
-- Clearing History and Saved Prompts asks for confirmation. The History sheet footer stays inside the viewport.
+- Clearing History and Saved Prompts asks for confirmation, and a cleared conversation is not silently re-archived on the next save. The History sheet footer stays inside the viewport.
+- Restoring a long conversation from session storage keeps all 40 archived turns and merges archived older messages into the visible session, so reload, history recall, and the live transcript agree.
+- Page context dedupe hashes the actual description, headings, selection, and text instead of comparing lengths.
+- Resuming a harvest paused for more than five minutes refreshes the run timestamp instead of marking it stale.
+- Stack picker tab probes request metadata only, avoiding a full page extraction and cache eviction per tab.
+- If a page removes the panel host, the next toggle rebuilds it while the extension context still owns the page.
 - The extraction cache invalidates on style, class, hidden, aria-hidden, open, alt, and role changes.
 - Page digests exclude textarea, select/option, contenteditable, SVG, and canvas text, and tag checks are case-insensitive.
 - Suggestion and tool-call markers inside Markdown code fences are inert.
+- Assistant answers have a copy-answer control in the left gutter, visible on hover or keyboard focus.
+- Items-mode harvesting ignores navigation, header, footer, aside, and search regions even when it falls back to `document.body`.
+- In-flight action detection is cancelled when switching conversations, and auto-prompts queue in the composer while it runs.
+- Auto-prompts close any open sheet before sending, and suggested reply chips are not consumed when a send is refused because the panel or agent is busy.
+- Privacy and behavior notes in the README, onboarding, and devnotes match the shipped expectations (task answers are not saved, automation runs on page load, permissions include `unlimitedStorage`, and MCP/Stack-link network destinations are disclosed).
 
 ### MCP and browser-use
 
 - The MCP transport sends `MCP-Protocol-Version` after initialization, resets it on re-initialization, and includes it on session DELETE.
-- MCP tool names are tokenized and checked against a conservative write-verb list. A server's `readOnlyHint` can never whitelist a write-shaped or destructive tool, and explicit `readOnly: false` is preserved.
+- MCP tool names are tokenized and checked against a conservative write-verb list. Remote `readOnlyHint` annotations can only add caution and never whitelist a tool; only a local read-shaped name can skip confirmation, and explicit `readOnly: false` is preserved. Connector-based compound names (`get_and_*`, `list_or_*`, `*_then_*`) always require confirmation.
+- Re-importing an existing MCP server name clears its cached session and tool list and reconnects it against the updated URL, headers, or tool set.
+- Planner and ad-classification descriptor attributes are single-line sanitized so page-controlled role/type/autocomplete/id/class/src/title/url values cannot forge prompt lines.
+- Stack epoch initialization is serialized across panels with Web Locks, and concurrent manifests are adopted instead of swept, so two panels booting after a restart cannot delete each other's Stack data.
+- Short PDFs with a real text layer (such as a page containing only "Hello world") are no longer flagged as possibly scanned.
 - The browser-use agent asks for and uses a fresh risk verdict on its retry pass; unknown or out-of-range risk fails closed.
 - Switching tabs pauses a running browser-use task, and boot-time auto-resume respects a hidden tab.
 - Planner-supplied typed values keep newlines, tabs, and spacing. Native checkbox and radio clicks report `changed: true`.
 - Staged typed values and harvest watermarks are pruned on tab close and worker boot.
+- Chat streaming completes on the SSE `[DONE]` sentinel and has a 90-second idle timeout.
+- Work-lane guards now cover error retries, source-drop retries, and the agent during action detection.
 
 ### Harvest
 
 - Stopping or closing a harvest no longer deletes its catalog record in a double-close race, and the panel keeps the pages it has not yet reconciled.
+- The catalog deny-list checks percent-decoded paths and query strings, including malformed escapes and double encoding.
+- Items mode collects links only from the starting listing page and does not wander into its pagination; Follow pagination mode keeps walking next pages.
+
+### Files
+
+- RTL PDF text reconstruction orders runs in reading direction before gap measurement, keeping both word order and spaces in right-to-left lines and mixed-direction lines.
 
 ### Site
 

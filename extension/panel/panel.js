@@ -204,7 +204,9 @@
     busy: false,
     sending: false,
     detecting: false,
+    detectAbort: null,
     actionBusy: false,
+    actionAbort: null,
     abort: null,
     lastContextKey: '',
     contextAt: 0,
@@ -226,6 +228,7 @@
     conversationId: '',
     history: [],
     historyOpen: false,
+    historyClearedId: '',
     prompts: [],
     promptsOpen: false,
     authorized: false,
@@ -467,9 +470,13 @@
       chip.className = 'reply-chip';
       chip.textContent = item;
       chip.addEventListener('click', () => {
-        // A click sends the suggestion through the composer's send path. The
-        // group is consumed first so it cannot send twice; send itself still
-        // enforces the busy, sending, and agent-in-progress guards.
+        // Do not consume the group if the panel would refuse the send: the
+        // chips should stay usable once the current reply or task finishes.
+        if (state.busy || state.sending || state.detecting) return;
+        if (window.SideSavantAgent && window.SideSavantAgent.isBusy()) {
+          toast('Finish or stop the page task first.');
+          return;
+        }
         if (!consume()) return;
         void send(item, { allowAgent: true });
       });
@@ -655,6 +662,7 @@
         break;
       case 'host:hidden':
         if (window.SideSavantAgent) window.SideSavantAgent.pause();
+        abortStripAds();
         void saveDraft();
         break;
       default:
@@ -750,6 +758,40 @@
     return span;
   }
 
+  const COPY_ANSWER_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.2" y="4.8" width="7" height="8.6" rx="1.2"/><path d="M10.8 4.8V3.4A1.2 1.2 0 0 0 9.6 2.2H4.4A1.2 1.2 0 0 0 3.2 3.4v7.2a1.2 1.2 0 0 0 1.2 1.2h.8"/></svg>';
+  const COPIED_ANSWER_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4l3 3 6.6-6.8"/></svg>';
+
+  function copyAnswerButton(getText) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'copy-answer';
+    btn.title = 'Copy answer';
+    btn.setAttribute('aria-label', 'Copy answer');
+    btn.innerHTML = COPY_ANSWER_ICON;
+    let resetTimer = null;
+    btn.addEventListener('click', () => {
+      const value = String(getText() || '');
+      if (!value) return;
+      const write = navigator.clipboard && typeof navigator.clipboard.writeText === 'function'
+        ? navigator.clipboard.writeText(value)
+        : Promise.reject(new Error('clipboard unavailable'));
+      write.then(() => {
+        btn.innerHTML = COPIED_ANSWER_ICON;
+        btn.title = 'Copied';
+        btn.setAttribute('aria-label', 'Copied');
+        btn.classList.add('copied');
+        clearTimeout(resetTimer);
+        resetTimer = setTimeout(() => {
+          btn.innerHTML = COPY_ANSWER_ICON;
+          btn.title = 'Copy answer';
+          btn.setAttribute('aria-label', 'Copy answer');
+          btn.classList.remove('copied');
+        }, 1400);
+      }).catch(() => { toast('Could not copy to the clipboard.'); });
+    });
+    return btn;
+  }
+
   function appendUserBubble(text, files) {
     const row = document.createElement('div');
     row.className = 'msg user';
@@ -788,6 +830,7 @@
     enhanceMarkdown(body);
     renderSuggestionChips(body, suggestions);
     row.append(avatar(), body);
+    if (String(text || '').trim()) row.append(copyAnswerButton(() => text));
     els.messages.appendChild(row);
     scrollIfSticky();
     return row;
@@ -845,6 +888,9 @@
         body.innerHTML = markdownHtml(full);
         enhanceMarkdown(body);
         renderSuggestionChips(body, parsed.suggestions);
+        if (full.trim() && !row.querySelector('.copy-answer')) {
+          row.append(copyAnswerButton(() => full));
+        }
         scrollIfSticky();
         return { text: parsed.text, suggestions: parsed.suggestions, call: withoutTool.call, malformed: withoutTool.malformed, more: withoutTool.more };
       },
@@ -1234,8 +1280,17 @@
   }
 
   function mcpStatus(name) {
-    if (!state.mcpStatus[name]) state.mcpStatus[name] = { state: 'idle', tools: 0, error: '' };
+    if (!state.mcpStatus[name]) state.mcpStatus[name] = { state: 'idle', tools: 0, error: '', seq: 0 };
     return state.mcpStatus[name];
+  }
+
+  function resetMcpStatus(name) {
+    const status = mcpStatus(name);
+    // A newer config change supersedes any in-flight connection result.
+    status.seq = (status.seq || 0) + 1;
+    status.state = 'idle';
+    status.tools = 0;
+    status.error = '';
   }
 
   // Accepted stored shapes: an array of servers, { servers: ... },
@@ -1253,6 +1308,33 @@
       out.push({ ...entry, name: entry.name || name });
     }
     return out;
+  }
+
+  function mcpConfigEntries(config) {
+    let raw = [];
+    if (Array.isArray(config)) raw = config;
+    else if (config && typeof config === 'object') {
+      if (config.servers != null) raw = mcpMapEntries(config.servers, true);
+      else if (config.mcpServers != null) raw = mcpMapEntries(config.mcpServers, true);
+      else raw = mcpMapEntries(config, false);
+    }
+    const map = Object.create(null);
+    for (const entry of raw) {
+      if (!entry || typeof entry !== 'object') continue;
+      const name = String(entry.name || entry.id || entry.server || '').trim();
+      if (!name) continue;
+      let signature = '';
+      try { signature = JSON.stringify(entry); } catch (_) { signature = String(entry.url || ''); }
+      map[name] = signature;
+    }
+    return map;
+  }
+
+  function changedMcpNames(oldConfig, newConfig) {
+    const before = mcpConfigEntries(oldConfig);
+    const after = mcpConfigEntries(newConfig);
+    const names = new Set([...Object.keys(before), ...Object.keys(after)]);
+    return [...names].filter((name) => before[name] !== after[name]);
   }
 
   function mcpServerList(config) {
@@ -1425,11 +1507,14 @@
     if (!mcp || typeof mcp.connect !== 'function') return;
     const status = mcpStatus(name);
     if (status.state === 'connected' || status.state === 'connecting') return;
+    const seq = (status.seq || 0) + 1;
+    status.seq = seq;
     status.state = 'connecting';
     status.error = '';
     renderMcpStatus(name);
     try {
       const result = await mcp.connect(name);
+      if (status.seq !== seq) return;
       const ok = typeof result === 'boolean'
         ? result
         : result && typeof result === 'object'
@@ -1445,6 +1530,7 @@
         else status.tools = mcpToolCount(name);
       }
     } catch (error) {
+      if (status.seq !== seq) return;
       status.state = 'error';
       status.error = safeMcpError(error) || 'Could not connect.';
     }
@@ -1472,26 +1558,6 @@
     void connectMcpServers();
   }
 
-  function mcpAddedNames(result, before) {
-    const out = [];
-    const push = (value) => {
-      if (value == null) return;
-      let name = '';
-      if (typeof value === 'string') name = value;
-      else if (typeof value === 'object') name = value.name || value.id || value.server || '';
-      name = String(name || '').trim();
-      if (name && !out.includes(name)) out.push(name);
-    };
-    if (result && Array.isArray(result.added)) result.added.forEach(push);
-    else if (result && result.added && typeof result.added === 'object') Object.keys(result.added).forEach(push);
-    else if (result && Array.isArray(result.names)) result.names.forEach(push);
-    else if (Array.isArray(result)) result.forEach(push);
-    if (!out.length) {
-      for (const server of state.mcpServers || []) if (!before.has(server.name)) out.push(server.name);
-    }
-    return out;
-  }
-
   async function importMcpJson() {
     const mcp = mcpLib();
     if (!mcp || typeof mcp.importJson !== 'function' || !els.mcpJson) return;
@@ -1502,14 +1568,14 @@
       try { els.mcpJson.focus(); } catch (_) { /* noop */ }
       return;
     }
-    const before = new Set((state.mcpServers || []).map((server) => server.name));
     if (els.mcpImport) els.mcpImport.disabled = true;
     try {
       const result = await mcp.importJson(text);
       if (result && result.ok === false) throw result;
       els.mcpJson.value = '';
+      // The shared chrome.storage.onChanged handler (in every open panel)
+      // invalidates cached MCP sessions and reconnects changed servers.
       await refreshMcpServers();
-      await connectMcpServers(mcpAddedNames(result, before));
     } catch (error) {
       // The pasted config can hold header values; show only the redacted text.
       setMcpError(safeMcpError(error) || 'Could not import that config.');
@@ -1612,8 +1678,8 @@
   }
 
   // The read-only policy lives in common/actions.js so it is unit-testable.
-  // Server-supplied MCP hints are advisory: write-shaped names and destructive
-  // tools always require the confirmation card.
+  // Server-supplied MCP hints can only add caution; only a local read-shaped
+  // name may skip the confirmation card.
   function toolIsReadOnly(tool) {
     const lib = window.SideSavantActions;
     if (!lib || typeof lib.toolIsReadOnly !== 'function') return false;
@@ -1876,10 +1942,16 @@
     const servers = mcpServerList(config);
     if (!servers.length) return;
     // Mark first so the settings sheet cannot start a second handshake for a
-    // server this pass is already connecting.
+    // server this pass is already connecting. Remember each sequence number
+    // so a config change during boot supersedes this result.
+    const seqs = new Map();
     for (const server of servers) {
       const status = mcpStatus(server.name);
-      if (status.state === 'idle') status.state = 'connecting';
+      if (status.state === 'idle') {
+        status.seq = (status.seq || 0) + 1;
+        status.state = 'connecting';
+      }
+      seqs.set(server.name, status.seq || 0);
     }
     let results = [];
     try {
@@ -1893,6 +1965,7 @@
     }
     for (const server of servers) {
       const status = mcpStatus(server.name);
+      if (status.seq !== seqs.get(server.name)) continue;
       const item = byName.get(server.name);
       if (item && item.ok) {
         status.state = 'connected';
@@ -1954,22 +2027,42 @@
 
   async function saveHistory() {
     if (!state.conversationId) return;
-    if (!state.messages.some((m) => !m.hidden && !m.notice)) return;
+    if (state.conversationId === state.historyClearedId) return;
+    if (!state.messages.some((m) => !m.hidden && !m.notice && !m.error)) return;
     const existing = (state.history || []).find((record) => record.id === state.conversationId);
     const meta = (state.page && state.page.meta) || {};
+    const visible = state.messages
+      .filter((m) => !m.hidden && !m.notice && !m.error)
+      .map((m) => {
+        const item = { role: m.role, text: m.text, displayText: m.displayText, files: m.files, at: m.at };
+        if (Array.isArray(m.suggestions) && m.suggestions.length) item.suggestions = m.suggestions;
+        return item;
+      });
+    // A restored session can hold fewer visible messages than the archive.
+    // Merge the still-archived older messages back so saving after a reload
+    // does not silently shrink the record.
+    const archived = existing && Array.isArray(existing.messages) ? existing.messages : [];
+    const byKey = new Map();
+    for (const message of [...archived, ...visible]) {
+      if (!message || typeof message !== 'object') continue;
+      const key = JSON.stringify([
+        message.role || '',
+        Number(message.at) || 0,
+        message.text || '',
+        message.displayText || '',
+      ]);
+      // Visible entries win for the same identity (for example, suggestions
+      // added after the archive copy was written).
+      byKey.set(key, message);
+    }
+    const merged = Array.from(byKey.values());
+    merged.sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0));
     const record = {
       id: state.conversationId,
       title: conversationTitle(),
       url: (existing && existing.url) || meta.url || '',
       domain: (existing && existing.domain) || meta.domain || '',
-      messages: state.messages
-        .filter((m) => !m.hidden && !m.notice)
-        .slice(-40)
-        .map((m) => {
-          const item = { role: m.role, text: m.text, displayText: m.displayText, files: m.files, at: m.at };
-          if (Array.isArray(m.suggestions) && m.suggestions.length) item.suggestions = m.suggestions;
-          return item;
-        }),
+      messages: merged.slice(-40),
       createdAt: existing ? existing.createdAt : Date.now(),
       excludePage: Boolean(state.excludePage),
       updatedAt: Date.now(),
@@ -2059,9 +2152,25 @@
   async function clearHistory() {
     if (!(state.history || []).length) return;
     closeHistoryClearConfirm(false);
+    const previousClearedId = state.historyClearedId;
+    // Keep the visible conversation open, but do not silently re-archive it on
+    // the next save (new chat, pagehide, or another turn). Set this before the
+    // await so a save completing mid-clear cannot enqueue an upsert after the
+    // clear. An empty current conversation has nothing pre-clear to resurrect,
+    // so it stays archivable.
+    state.historyClearedId = state.messages.some((m) => !m.hidden && !m.notice)
+      ? state.conversationId
+      : '';
     const response = await historyRequest({ type: 'sidesavant:history-clear' });
-    if (response && Array.isArray(response.list)) state.history = response.list;
+    if (!response || response.ok === false) {
+      state.historyClearedId = previousClearedId;
+      await saveSession();
+      toast('Could not clear history.');
+      return;
+    }
+    if (Array.isArray(response.list)) state.history = response.list;
     else state.history = [];
+    await saveSession();
     renderHistory();
     toast('History cleared.');
     try { els.historyClose.focus(); } catch (_) { /* noop */ }
@@ -2398,6 +2507,14 @@
     while ((state.busy || state.sending) && Date.now() - started < 3000) await sleep(50);
   }
 
+  function cancelActionDetection() {
+    if (!state.detectAbort) return;
+    try { state.detectAbort.abort(); } catch (_) { /* noop */ }
+    state.detectAbort = null;
+    state.detecting = false;
+    updateSendState();
+  }
+
   async function recallConversation(id) {
     if (state.switching) return;
     if (window.SideSavantAgent && window.SideSavantAgent.isActive()) window.SideSavantAgent.stop();
@@ -2409,11 +2526,14 @@
     }
     state.switching = true;
     try {
+      cancelActionDetection();
+      abortStripAds();
       await settleStream();
       await saveHistory();
       await clearComposerDraft();
       const previousDomain = state.page && state.page.meta && state.page.meta.domain;
       state.conversationId = record.id;
+      state.historyClearedId = '';
       state.messages = (record.messages || []).map((message) => ({ ...message, at: message.at || Date.now() }));
       state.lastContextKey = '';
       state.excludePage = Boolean(record.excludePage);
@@ -2446,9 +2566,12 @@
     if (window.SideSavantAgent && window.SideSavantAgent.isActive()) window.SideSavantAgent.stop();
     state.switching = true;
     try {
+      cancelActionDetection();
+      abortStripAds();
       await settleStream();
       await saveHistory();
       state.conversationId = newId();
+      state.historyClearedId = '';
       state.messages = [];
       state.lastContextKey = '';
       state.excludePage = false;
@@ -2517,7 +2640,18 @@
   function addContextMessage(page) {
     if (!page || !page.text) return;
     const meta = page.meta || {};
-    const key = [meta.url, meta.title, page.text.length, (meta.selection || '').length].join('|');
+    // Hash the actual context inputs (not their lengths) so a same-length
+    // selection or a dynamic page edit is not mistaken for the previous page.
+    const key = [
+      meta.url || '',
+      meta.title || '',
+      contentHash(JSON.stringify([
+        meta.description || '',
+        Array.isArray(meta.headings) ? meta.headings.slice(0, 20) : [],
+        meta.selection || '',
+        page.text || '',
+      ])),
+    ].join('|');
     if (key === state.lastContextKey) return;
     state.lastContextKey = key;
     state.messages.push({
@@ -2851,15 +2985,18 @@
     addErrorCard(fallbackTitle, error.message || 'Something went wrong.', retryLabel, retry);
   }
 
+  function agentBlocksChat() {
+    if (!window.SideSavantAgent || !window.SideSavantAgent.isBusy()) return false;
+    toast('Finish or stop the page task first.');
+    return true;
+  }
+
   async function send(rawText, options = {}) {
     if (state.busy || state.sending || state.detecting) return;
     // A new send retires the previous failure's actions even before the
     // request starts (streamReply does it again for a direct retry).
     retireErrorCards();
-    if (window.SideSavantAgent && window.SideSavantAgent.isBusy()) {
-      toast('Finish or stop the page task first.');
-      return;
-    }
+    if (agentBlocksChat()) return;
     const draftAtStart = els.input.value;
     const originConversationId = state.conversationId;
     // Only a send that explicitly came from the composer may consume the draft
@@ -2884,16 +3021,23 @@
       return;
     }
     if (options.allowAgent && text && !state.detecting) {
+      const detectController = new AbortController();
+      state.detectAbort = detectController;
       state.detecting = true;
       updateSendState();
       let acts = false;
       try {
-        acts = await looksLikeAction(text);
+        acts = await looksLikeAction(text, detectController.signal);
       } finally {
-        state.detecting = false;
+        if (state.detectAbort === detectController) {
+          state.detectAbort = null;
+          state.detecting = false;
+        }
         updateSendState();
       }
+      if (detectController.signal.aborted) return;
       if (state.conversationId !== originConversationId) return;
+      if (agentBlocksChat()) return;
       if (acts) {
         const started = await window.SideSavantAgent.start(text);
         if (!started) return;
@@ -2910,12 +3054,14 @@
     try {
       if (!(await ensureKey())) return;
       if (state.conversationId !== originConversationId) return;
+      if (agentBlocksChat()) return;
 
       // An excluded page is not fetched for the send at all, so a slow or
       // unresponsive page cannot delay the reply or produce an error.
       if (!state.excludePage) {
         const page = await ensureContext();
         if (state.conversationId !== originConversationId) return;
+        if (agentBlocksChat()) return;
         addContextMessage(page);
       }
       syncStackMessage();
@@ -2953,6 +3099,7 @@
   }
 
   async function streamReply() {
+    if (agentBlocksChat()) return;
     retireErrorCards();
     cancelSnapSuggestions();
     setBusy(true);
@@ -3125,8 +3272,12 @@
 
   function messagesToKeep() {
     const hidden = state.messages.filter((m) => m.hidden).slice(-2);
-    const visible = state.messages.filter((m) => !m.hidden).slice(-24);
-    const keep = new Set([...hidden, ...visible]);
+    // Match the 40-message history archive so a reload does not hide the
+    // older turns that recall would show. Notices are kept separately so they
+    // cannot displace an archived conversation turn.
+    const visible = state.messages.filter((m) => !m.hidden && !m.notice && !m.error).slice(-40);
+    const notices = state.messages.filter((m) => m.notice || m.error).slice(-20);
+    const keep = new Set([...hidden, ...visible, ...notices]);
     return state.messages.filter((m) => keep.has(m));
   }
 
@@ -3148,6 +3299,7 @@
       const slim = { role: message.role, hidden: true };
       if (message.contextKey) slim.contextKey = message.contextKey;
       if (message.stackRef) slim.stackRef = message.stackRef;
+      if (message.at != null) slim.at = Number(message.at) || 0;
       return slim;
     });
   }
@@ -3175,6 +3327,8 @@
         id: state.conversationId,
         messages: messagesForStorage(keep),
         excludePage: Boolean(state.excludePage),
+        historySuppressed: Boolean(state.historyClearedId
+          && state.historyClearedId === state.conversationId),
         updatedAt: Date.now(),
       });
       if (ok) {
@@ -3197,7 +3351,34 @@
     state.excludePage = Boolean(saved && saved.excludePage);
     if (saved && Array.isArray(saved.messages) && saved.messages.length) {
       state.conversationId = saved.id || '';
+      state.historyClearedId = saved.historySuppressed && saved.id ? saved.id : '';
       state.messages = saved.messages;
+      // Sessions saved by an older build (or trimmed by quota) can hold fewer
+      // visible messages than the 40-message archive. Bring the archived older
+      // turns back into the live conversation instead of hiding them.
+      const archived = (state.history || []).find((record) => record && record.id === state.conversationId);
+      if (archived && Array.isArray(archived.messages) && archived.messages.length) {
+        const visibleKey = (m) => JSON.stringify([
+          (m && m.role) || '',
+          Number(m && m.at) || 0,
+          (m && m.text) || '',
+          (m && m.displayText) || '',
+        ]);
+        const hidden = state.messages.filter((m) => m.hidden);
+        const notices = state.messages.filter((m) => !m.hidden && (m.notice || m.error));
+        const byKey = new Map();
+        for (const message of [...archived.messages, ...state.messages]) {
+          if (!message || message.hidden || message.notice || message.error) continue;
+          byKey.set(visibleKey(message), { ...message, at: message.at || 0 });
+        }
+        const visible = Array.from(byKey.values())
+          .sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0))
+          .slice(-40);
+        const order = new Map(state.messages.map((message, index) => [message, index]));
+        state.messages = [...hidden, ...notices, ...visible]
+          .sort((a, b) => ((Number(a.at) || 0) - (Number(b.at) || 0))
+            || ((order.has(a) ? order.get(a) : -1) - (order.has(b) ? order.get(b) : -1)));
+      }
       // Hidden turns are persisted without their text, so the next send must
       // fetch fresh page context instead of trusting a restored key.
       state.lastContextKey = '';
@@ -3245,17 +3426,31 @@
     }
   }
 
+  function abortStripAds() {
+    if (!state.actionAbort) return;
+    try { state.actionAbort.abort(); } catch (_) { /* noop */ }
+    state.actionAbort = null;
+  }
+
   async function stripAds(chip) {
     if (state.busy || state.sending || state.actionBusy) return;
     if (window.SideSavantAgent && window.SideSavantAgent.isBusy()) {
       toast('Finish or stop the page task first.');
       return;
     }
+    const controller = new AbortController();
+    const originConversationId = state.conversationId;
+    state.actionAbort = controller;
     state.actionBusy = true;
+    updateSendState();
+    const cancelled = () => controller.signal.aborted
+      || state.conversationId !== originConversationId;
     try {
       if (!(await ensureKey())) return;
+      if (cancelled()) return;
       setChipBusy(chip, true, 'Reading ads');
       const collected = await request('page:ad-candidates', 'page:ad-candidates', {}, 15000);
+      if (cancelled()) return;
       if (!collected) {
         toast('The page did not respond. Try again.');
         return;
@@ -3268,14 +3463,17 @@
         meta: collected.meta,
         candidates: collected.candidates,
         snap: SubQ.snap,
+        signal: controller.signal,
         onProgress: (done, total) => setChipBusy(chip, true, 'Reading ' + done + '/' + total),
       });
+      if (cancelled()) return;
       if (!ids.length) {
         toast('Snap found nothing worth removing.');
         return;
       }
       setChipBusy(chip, true, 'Removing');
       const result = await request('page:hide', 'page:hide-result', { ids, scanId: collected.scanId }, 8000);
+      if (cancelled()) return;
       if (result && result.stale) {
         toast('The page changed while Snap was reading it. Try again.');
         return;
@@ -3298,10 +3496,13 @@
         }
       });
     } catch (error) {
+      if (cancelled() || (error && error.name === 'AbortError')) return;
       handleError(error, 'Could not strip ads', () => { void stripAds(chip); });
     } finally {
+      if (state.actionAbort === controller) state.actionAbort = null;
       state.actionBusy = false;
       setChipBusy(chip, false);
+      updateSendState();
     }
   }
 
@@ -3322,9 +3523,10 @@
   // A cheap prefilter keeps ordinary chat from paying for a Snap call. When
   // the message does look imperative, Snap decides whether it is a request to
   // operate the page or just a question about it.
-  async function looksLikeAction(text) {
+  async function looksLikeAction(text, signal) {
     if (!ACTION_HINT.test(text)) return false;
     try {
+      const timeout = AbortSignal.timeout(15000);
       const response = await SubQ.snap({
         state: 'PAGE: ' + ((state.page && state.page.meta && state.page.meta.title) || '') + '\nUSER MESSAGE: ' + text,
         questions: {
@@ -3337,7 +3539,7 @@
             },
           },
         },
-        signal: AbortSignal.timeout(15000),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
       const value = response && response.answers && response.answers.act && response.answers.act.noul;
       return typeof value === 'number' && value >= 0.65;
@@ -3394,7 +3596,7 @@
       toast('A page task is active; the prompt is in the composer.');
       return;
     }
-    if (state.busy || state.sending) {
+    if (state.busy || state.sending || state.detecting) {
       appendPrompt();
       toast('SideSavant is busy; the prompt is in the composer.');
       return;
@@ -3406,6 +3608,11 @@
     }
     if (state.settingsOpen) closeSettings();
     if (state.historyOpen) closeHistory();
+    if (state.promptsOpen) closePrompts(false);
+    if (state.stackOpen) closeStackSheet();
+    if (state.clearOpen) closeClearConfirm(false);
+    if (state.harvestOpen) closeHarvestSheet();
+    closeContextPopover({ restoreFocus: false });
     void send(prompt.text, { display: prompt.display });
   }
 
@@ -3420,7 +3627,7 @@
     const hasContent = els.input.value.trim().length > 0 || state.attachments.length > 0;
     els.sendBtn.disabled = !hasContent || state.busy || state.detecting;
     els.sendBtn.hidden = state.busy;
-    els.stopBtn.hidden = !state.busy;
+    els.stopBtn.hidden = !(state.busy || state.actionBusy);
     updateContextMeter();
   }
 
@@ -4234,8 +4441,11 @@
     });
   }
 
-  function readTab(tabId, maxChars) {
-    return runtimeSend({ type: 'sidesavant:tab-read', payload: { tabId, maxChars } }, CONTEXT_WAIT_MS);
+  function readTab(tabId, maxChars, metaOnly) {
+    return runtimeSend({
+      type: 'sidesavant:tab-read',
+      payload: { tabId, maxChars, metaOnly: Boolean(metaOnly) },
+    }, CONTEXT_WAIT_MS);
   }
 
   async function mapLimit(items, limit, worker) {
@@ -4341,7 +4551,7 @@
     box.addEventListener('change', () => {
       tab.checked = box.checked;
       // The user's pick outranks the background queue.
-      if (box.checked && tab.status === 'checking') void probeTab(tab, 1);
+      if (box.checked && tab.status === 'checking') void probeTab(tab);
       updateStackAdd();
       updateSelectAll();
     });
@@ -4491,7 +4701,7 @@
   }
 
   async function probeInBackground(stale, seq) {
-    await mapLimit(stale, 4, (tab) => probeTab(tab, 1));
+    await mapLimit(stale, 4, (tab) => probeTab(tab));
     if (seq !== stackRefreshSeq) return;
     if (!stackListStale) state.stackTabsAt = Date.now();
     afterProbe();
@@ -4515,12 +4725,13 @@
   }
 
   // Probe one tab and fold the result into the row, the cache and the render.
-  async function probeTab(tab, maxChars = 1) {
+  // Only metadata is used, so the content script does not walk the page.
+  async function probeTab(tab) {
     if (tab.probing) return null;
     tab.probing = true;
     tab.status = 'reading';
     updateTabRow(tab);
-    const reply = await readTab(tab.tabId, maxChars);
+    const reply = await readTab(tab.tabId, 1, true);
     if (reply && reply.ok && reply.meta) {
       tab.available = true;
       tab.status = 'ready';
@@ -4659,7 +4870,7 @@
     await mapLimit(targets, 4, async (tab) => {
       for (let i = 0; i < 20; i++) {
         await sleep(700);
-        const reply = await readTab(tab.tabId, 1);
+        const reply = await readTab(tab.tabId, 1, true);
         if (reply && reply.ok && reply.meta) {
           tab.available = true;
           tab.status = 'ready';
@@ -4713,7 +4924,7 @@
       updateTabRow(tab);
       const reply = await runtimeSend({ type: 'sidesavant:tab-inject', payload: { tabId: tab.tabId } }, CONTEXT_WAIT_MS);
       if (reply && reply.ok) {
-        const probe = await probeTab(tab, 1);
+        const probe = await probeTab(tab);
         if (probe && probe.ok) loaded += 1;
       } else {
         tab.available = false;
@@ -4799,7 +5010,7 @@
     tab.status = 'checking';
     updateTabRow(tab);
     if (injectableUrl(tab.url)) await injectTabs([tab]);
-    else await probeTab(tab, 1);
+    else await probeTab(tab);
   }
 
   // Wakes the in-flight reads so the batch can report as soon as the user
@@ -5814,8 +6025,9 @@
 
   async function dropSourceAndRetry() {
     // Same guard as the generic retry: a card from an older send must not
-    // start a second stream while one is running.
+    // start a second stream while one is running or an agent is active.
     if (state.busy || state.sending) return;
+    if (agentBlocksChat()) return;
     const source = state.stack.sources
       .slice()
       .sort((a, b) => (Number(b.chars) || 0) - (Number(a.chars) || 0))[0];
@@ -5823,8 +6035,13 @@
       toast('There are no stacked sources to drop.');
       return;
     }
-    await removeStackSource(source.id);
-    syncStackMessage();
+    state.sending = true;
+    try {
+      await removeStackSource(source.id);
+      syncStackMessage();
+    } finally {
+      state.sending = false;
+    }
     toast('Dropped ' + (source.title || 'a source') + '. Retrying…');
     await streamReply();
   }
@@ -6101,6 +6318,7 @@
 
   els.stopBtn.addEventListener('click', () => {
     if (state.abort) state.abort.abort();
+    abortStripAds();
   });
 
   if (els.pageExclude) {
@@ -6468,7 +6686,23 @@
       }
       if (changes[TEXT_SIZE_KEY]) applyTextSize(changes[TEXT_SIZE_KEY].newValue);
       if (Object.values(SideSavantPrefs.KEYS).some((key) => changes[key])) void loadPrefs();
-      if (changes[MCP_KEY] && state.settingsOpen) void refreshMcpServers();
+      if (changes[MCP_KEY]) {
+        const changed = changedMcpNames(
+          changes[MCP_KEY].oldValue,
+          changes[MCP_KEY].newValue
+        );
+        if (changed.length) {
+          const mcp = mcpLib();
+          if (mcp && typeof mcp.invalidate === 'function') mcp.invalidate(changed);
+          for (const name of changed) resetMcpStatus(name);
+          void (async () => {
+            await refreshMcpServers();
+            await connectMcpServers(changed);
+          })();
+        } else if (state.settingsOpen) {
+          void refreshMcpServers();
+        }
+      }
       if (changes[BUDGET_KEY]) {
         const value = Number(changes[BUDGET_KEY].newValue);
         const next = Number.isFinite(value) && value > 0
@@ -6481,9 +6715,19 @@
         }
       }
       if (changes[HISTORY_KEY]) {
+        const previous = Array.isArray(changes[HISTORY_KEY].oldValue)
+          ? changes[HISTORY_KEY].oldValue
+          : (state.history || []);
         const next = Array.isArray(changes[HISTORY_KEY].newValue) ? changes[HISTORY_KEY].newValue : [];
         if (!sameHistory(state.history, next)) {
           state.history = next;
+          // Another tab cleared the archive: keep this open conversation visible
+          // but stop it from being re-archived on its next save.
+          if (!next.length && previous.length
+            && state.messages.some((m) => !m.hidden && !m.notice)) {
+            state.historyClearedId = state.conversationId;
+            void saveSession();
+          }
           if (state.historyOpen) renderHistory();
         }
       }
@@ -6521,7 +6765,7 @@
       toast,
       hideEmpty,
       maybeShowEmpty,
-      isChatBusy: () => state.busy || state.sending,
+      isChatBusy: () => state.busy || state.sending || state.detecting,
       getPage: () => state.page,
       recordTurn: recordAgentTurn,
     });

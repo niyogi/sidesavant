@@ -730,6 +730,50 @@ body {
 
 .msg.assistant {
   align-items: flex-start;
+  position: relative;
+}
+
+/* Copy-answer control: sits under the avatar in the left gutter so it never
+   shifts or covers the answer text. Visible on hover or keyboard focus. */
+.copy-answer {
+  position: absolute;
+  top: 23px;
+  left: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--faint);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.msg.assistant:hover .copy-answer,
+.msg.assistant:focus-within .copy-answer,
+.copy-answer:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.copy-answer:hover {
+  background: var(--cream);
+  color: var(--ink);
+}
+
+.copy-answer.copied {
+  opacity: 1;
+  pointer-events: auto;
+  color: var(--green);
+}
+
+@media (hover: none) {
+  .copy-answer {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .avatar {
