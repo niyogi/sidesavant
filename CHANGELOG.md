@@ -11,7 +11,7 @@ lives in `extension/manifest.json`, and the download package is rebuilt with
 - The Stack picker refreshes its tab list after a five-minute TTL and when tabs are created, updated, or closed; Select all works while rows are still being checked.
 - Quick actions and suggested replies no longer clear the composer draft or attachment tray. Selection prompts, saved prompts, and suggestions append to an existing draft, and recalling a conversation clears the previous draft and attachments.
 - Clearing History and Saved Prompts asks for confirmation, and a cleared conversation is not silently re-archived on the next save. The History sheet footer stays inside the viewport.
-- Restoring a long conversation from session storage no longer shrinks its archived history from 40 messages to 24.
+- Restoring a long conversation from session storage keeps all 40 archived turns and merges archived older messages into the visible session, so reload, history recall, and the live transcript agree.
 - Page context dedupe hashes the actual description, headings, selection, and text instead of comparing lengths.
 - Resuming a harvest paused for more than five minutes refreshes the run timestamp instead of marking it stale.
 - Stack picker tab probes request metadata only, avoiding a full page extraction and cache eviction per tab.
@@ -22,12 +22,13 @@ lives in `extension/manifest.json`, and the download package is rebuilt with
 - Assistant answers have a copy-answer control in the left gutter, visible on hover or keyboard focus.
 - Items-mode harvesting ignores navigation, header, footer, aside, and search regions even when it falls back to `document.body`.
 - In-flight action detection is cancelled when switching conversations, and auto-prompts queue in the composer while it runs.
+- Auto-prompts close any open sheet before sending, and suggested reply chips are not consumed when a send is refused because the panel or agent is busy.
 - Privacy and behavior notes in the README, onboarding, and devnotes match the shipped expectations (task answers are not saved, automation runs on page load, permissions include `unlimitedStorage`, and MCP/Stack-link network destinations are disclosed).
 
 ### MCP and browser-use
 
 - The MCP transport sends `MCP-Protocol-Version` after initialization, resets it on re-initialization, and includes it on session DELETE.
-- MCP tool names are tokenized and checked against a conservative write-verb list. Remote `readOnlyHint` annotations can only add caution and never whitelist a tool; only a local read-shaped name can skip confirmation, and explicit `readOnly: false` is preserved.
+- MCP tool names are tokenized and checked against a conservative write-verb list. Remote `readOnlyHint` annotations can only add caution and never whitelist a tool; only a local read-shaped name can skip confirmation, and explicit `readOnly: false` is preserved. Connector-based compound names (`get_and_*`, `list_or_*`, `*_then_*`) always require confirmation.
 - Re-importing an existing MCP server name clears its cached session and tool list and reconnects it against the updated URL, headers, or tool set.
 - Planner and ad-classification descriptor attributes are single-line sanitized so page-controlled role/type/autocomplete/id/class/src/title/url values cannot forge prompt lines.
 - Stack epoch initialization is serialized across panels with Web Locks, and concurrent manifests are adopted instead of swept, so two panels booting after a restart cannot delete each other's Stack data.

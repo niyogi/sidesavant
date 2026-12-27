@@ -54,7 +54,7 @@
     'highlight', 'dismiss', 'ban', 'unban', 'mute', 'unmute', 'follow',
     'unfollow', 'like', 'unlike', 'login', 'logout', 'signin', 'signup',
     'confirm', 'deny', 'acknowledge', 'escalate', 'suspend', 'delegate',
-    'forward', 'redirect', 'erase', 'validate', 'verify', 'choose', 'pick',
+    'forward', 'redirect', 'erase', 'validate', 'verify', 'choose', 'pick', 'store',
     'switch', 'attach', 'detach', 'link', 'unlink', 'bind', 'unbind', 'claim',
     'release', 'checkin', 'renew', 'issue', 'request', 'watch', 'unwatch',
     'scroll', 'zoom', 'focus', 'blur', 'capture', 'screenshot', 'record',
@@ -269,6 +269,9 @@
     if (!tool || typeof tool !== 'object') return false;
     const tokens = toolNameTokens(tool.name);
     if (!tokens.length) return false;
+    // A read-looking compound such as get_and_store must not be able to hide
+    // an unlisted write verb behind a connector.
+    if (tokens.some((token) => token === 'and' || token === 'or' || token === 'then')) return false;
     if (tokens.some(toolTokenIsWrite)) return false;
     if (tool.destructive === true || tool.destructiveHint === true) return false;
     const notes = tool.annotations || (tool.inputSchema && tool.inputSchema.annotations);

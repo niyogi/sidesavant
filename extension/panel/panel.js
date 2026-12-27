@@ -469,9 +469,13 @@
       chip.className = 'reply-chip';
       chip.textContent = item;
       chip.addEventListener('click', () => {
-        // A click sends the suggestion through the composer's send path. The
-        // group is consumed first so it cannot send twice; send itself still
-        // enforces the busy, sending, and agent-in-progress guards.
+        // Do not consume the group if the panel would refuse the send: the
+        // chips should stay usable once the current reply or task finishes.
+        if (state.busy || state.sending || state.detecting) return;
+        if (window.SideSavantAgent && window.SideSavantAgent.isBusy()) {
+          toast('Finish or stop the page task first.');
+          return;
+        }
         if (!consume()) return;
         void send(item, { allowAgent: true });
       });
@@ -2022,19 +2026,19 @@
   async function saveHistory() {
     if (!state.conversationId) return;
     if (state.conversationId === state.historyClearedId) return;
-    if (!state.messages.some((m) => !m.hidden && !m.notice)) return;
+    if (!state.messages.some((m) => !m.hidden && !m.notice && !m.error)) return;
     const existing = (state.history || []).find((record) => record.id === state.conversationId);
     const meta = (state.page && state.page.meta) || {};
     const visible = state.messages
-      .filter((m) => !m.hidden && !m.notice)
+      .filter((m) => !m.hidden && !m.notice && !m.error)
       .map((m) => {
         const item = { role: m.role, text: m.text, displayText: m.displayText, files: m.files, at: m.at };
         if (Array.isArray(m.suggestions) && m.suggestions.length) item.suggestions = m.suggestions;
         return item;
       });
-    // A session restore keeps only the last 24 visible messages, while the
-    // archive holds 40. Merge the still-archived older messages back so saving
-    // after a reload does not silently shrink the record.
+    // A restored session can hold fewer visible messages than the archive.
+    // Merge the still-archived older messages back so saving after a reload
+    // does not silently shrink the record.
     const archived = existing && Array.isArray(existing.messages) ? existing.messages : [];
     const byKey = new Map();
     for (const message of [...archived, ...visible]) {
@@ -3264,8 +3268,12 @@
 
   function messagesToKeep() {
     const hidden = state.messages.filter((m) => m.hidden).slice(-2);
-    const visible = state.messages.filter((m) => !m.hidden).slice(-24);
-    const keep = new Set([...hidden, ...visible]);
+    // Match the 40-message history archive so a reload does not hide the
+    // older turns that recall would show. Notices are kept separately so they
+    // cannot displace an archived conversation turn.
+    const visible = state.messages.filter((m) => !m.hidden && !m.notice && !m.error).slice(-40);
+    const notices = state.messages.filter((m) => m.notice || m.error).slice(-20);
+    const keep = new Set([...hidden, ...visible, ...notices]);
     return state.messages.filter((m) => keep.has(m));
   }
 
@@ -3287,6 +3295,7 @@
       const slim = { role: message.role, hidden: true };
       if (message.contextKey) slim.contextKey = message.contextKey;
       if (message.stackRef) slim.stackRef = message.stackRef;
+      if (message.at != null) slim.at = Number(message.at) || 0;
       return slim;
     });
   }
@@ -3340,6 +3349,32 @@
       state.conversationId = saved.id || '';
       state.historyClearedId = saved.historySuppressed && saved.id ? saved.id : '';
       state.messages = saved.messages;
+      // Sessions saved by an older build (or trimmed by quota) can hold fewer
+      // visible messages than the 40-message archive. Bring the archived older
+      // turns back into the live conversation instead of hiding them.
+      const archived = (state.history || []).find((record) => record && record.id === state.conversationId);
+      if (archived && Array.isArray(archived.messages) && archived.messages.length) {
+        const visibleKey = (m) => JSON.stringify([
+          (m && m.role) || '',
+          Number(m && m.at) || 0,
+          (m && m.text) || '',
+          (m && m.displayText) || '',
+        ]);
+        const hidden = state.messages.filter((m) => m.hidden);
+        const notices = state.messages.filter((m) => !m.hidden && (m.notice || m.error));
+        const byKey = new Map();
+        for (const message of [...archived.messages, ...state.messages]) {
+          if (!message || message.hidden || message.notice || message.error) continue;
+          byKey.set(visibleKey(message), { ...message, at: message.at || 0 });
+        }
+        const visible = Array.from(byKey.values())
+          .sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0))
+          .slice(-40);
+        const order = new Map(state.messages.map((message, index) => [message, index]));
+        state.messages = [...hidden, ...notices, ...visible]
+          .sort((a, b) => ((Number(a.at) || 0) - (Number(b.at) || 0))
+            || ((order.has(a) ? order.get(a) : -1) - (order.has(b) ? order.get(b) : -1)));
+      }
       // Hidden turns are persisted without their text, so the next send must
       // fetch fresh page context instead of trusting a restored key.
       state.lastContextKey = '';
@@ -3549,6 +3584,11 @@
     }
     if (state.settingsOpen) closeSettings();
     if (state.historyOpen) closeHistory();
+    if (state.promptsOpen) closePrompts(false);
+    if (state.stackOpen) closeStackSheet();
+    if (state.clearOpen) closeClearConfirm(false);
+    if (state.harvestOpen) closeHarvestSheet();
+    closeContextPopover({ restoreFocus: false });
     void send(prompt.text, { display: prompt.display });
   }
 

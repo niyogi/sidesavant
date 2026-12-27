@@ -250,7 +250,7 @@ All keys are namespaced with `sidesavant:`. There is no server-side storage.
 
 | Key | Written by | Contents |
 | --- | --- | --- |
-| `sidesavant:chat:<tabId>` | `panel/panel.js` | `{ id, messages, excludePage, historySuppressed, updatedAt }`. Kept: the last 2 hidden page-context messages and the last 24 visible messages. `historySuppressed` stops a cleared conversation from being re-archived after reload. |
+| `sidesavant:chat:<tabId>` | `panel/panel.js` | `{ id, messages, excludePage, historySuppressed, updatedAt }`. Kept: the last 2 hidden page-context messages and the last 40 visible messages (matching the history archive; restore also merges older archived turns). `historySuppressed` stops a cleared conversation from being re-archived after reload. |
 | `sidesavant:draft:<tabId>` | `panel/panel.js` | Composer draft string, saved 400 ms after typing stops and removed when empty. |
 
 `<tabId>` is the tab id obtained by the content script from the background

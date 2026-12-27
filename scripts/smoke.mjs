@@ -145,10 +145,15 @@ test('only skips MCP confirmation for unambiguously read-only tools', () => {
     'navigate_to_page', 'toggle_maintenance_mode', 'pause_job', 'reload_cache',
     'dismiss_alert', 'login', 'undo_last_action', 'confirm_dialog',
     'get_and_choose', 'search_and_pick', 'list_and_attach',
+    'get_and_store', 'get_and_frobnicate', 'list_or_merge',
+    'get_then_frobnicate', 'getThenFrobnicate',
   ]) {
     assert.equal(A.toolIsReadOnly({ name, readOnly: true }), false, name + ' readOnly');
     assert.equal(A.toolIsReadOnly({ name, annotations: { readOnlyHint: true } }), false, name + ' hint');
   }
+  assert.equal(A.toolIsReadOnly({ name: 'get_and_frobnicate' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'get_or_frobnicate' }), false);
+  assert.equal(A.toolIsReadOnly({ name: 'get_then_frobnicate' }), false);
   // Compound and less-common write names: a read-shaped prefix must not win
   // over a write verb anywhere in the name, with or without a server hint.
   assert.equal(A.toolIsReadOnly({ name: 'search_and_replace' }), false);
