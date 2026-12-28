@@ -148,22 +148,22 @@ PAGE = """<!doctype html>
 :root { --paper: #faf9f6; --cream: #f0ede8; --ink: #141311; --ink-2: #5c574f; --line: #d8d2c9; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--paper); color: var(--ink); font-family: 'Timeless Sans', sans-serif; -webkit-font-smoothing: antialiased; }
-.wrap { max-width: 720px; margin: 0 auto; padding: 56px 24px 96px; }
+.wrap { max-width: 760px; margin: 0 auto; padding: 56px 24px 96px; }
 .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 48px; }
-.brand { font-family: 'Timeless Serif', serif; font-size: 20px; }
+.brand { font-family: 'Timeless Serif', serif; font-size: 22px; }
 .brand em { font-style: italic; }
-.back { color: var(--ink-2); text-decoration: none; font-size: 13px; }
+.back { color: var(--ink-2); text-decoration: none; font-size: 15px; }
 .back:hover { color: var(--ink); }
-h1 { font-family: 'Timeless Serif', serif; font-weight: 300; font-size: 44px; letter-spacing: -0.02em; margin: 0 0 8px; }
-.lede { color: var(--ink-2); font-size: 15px; margin: 0 0 40px; }
-h2 { font-family: 'Timeless Serif', serif; font-weight: 400; font-size: 26px; margin: 44px 0 12px; padding-top: 20px; border-top: 1px solid var(--line); }
+h1 { font-family: 'Timeless Serif', serif; font-weight: 300; font-size: 48px; letter-spacing: -0.02em; margin: 0 0 8px; }
+.lede { color: var(--ink-2); font-size: 18px; margin: 0 0 40px; }
+h2 { font-family: 'Timeless Serif', serif; font-weight: 400; font-size: 30px; margin: 44px 0 12px; padding-top: 20px; border-top: 1px solid var(--line); }
 h2:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
-h3 { font-size: 13px; font-weight: 600; letter-spacing: .02em; margin: 26px 0 8px; }
-ul { margin: 0 0 14px; padding-left: 18px; }
-li { margin: 0 0 6px; font-size: 14px; line-height: 1.55; color: var(--ink-2); }
+h3 { font-size: 15px; font-weight: 600; letter-spacing: .02em; margin: 26px 0 8px; }
+ul { margin: 0 0 16px; padding-left: 20px; }
+li { margin: 0 0 8px; font-size: 16.5px; line-height: 1.6; color: var(--ink-2); }
 li strong, p strong { color: var(--ink); font-weight: 600; }
-p { font-size: 14px; line-height: 1.55; color: var(--ink-2); }
-code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: var(--cream); padding: 1px 4px; border-radius: 3px; }
+p { font-size: 16.5px; line-height: 1.6; color: var(--ink-2); }
+code { font-family: ui-monospace, Menlo, monospace; font-size: 14px; background: var(--cream); padding: 1px 4px; border-radius: 3px; }
 </style>
 </head>
 <body>
