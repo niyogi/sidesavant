@@ -65,7 +65,7 @@ body {
   background: var(--paper);
   color: var(--ink);
   font-family: var(--sans);
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -128,7 +128,7 @@ a:hover {
   justify-content: center;
   padding-top: 1px;
   font-family: var(--serif);
-  font-size: 17px;
+  font-size: 18px;
   line-height: 1;
   flex: none;
 }
@@ -136,13 +136,13 @@ a:hover {
 .brand-mark.small {
   width: 21px;
   height: 21px;
-  font-size: 13px;
+  font-size: 14px;
   border-radius: 6px;
 }
 
 .brand-name {
   font-family: var(--serif);
-  font-size: 19px;
+  font-size: 21px;
   font-weight: 450;
   letter-spacing: -0.015em;
 }
@@ -150,6 +150,30 @@ a:hover {
 .brand-name em {
   font-style: italic;
   font-weight: 400;
+}
+
+.head-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.head-link {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+  text-decoration: none;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.head-link:hover {
+  background: var(--cream);
+  color: var(--ink);
 }
 
 .github {
@@ -160,7 +184,7 @@ a:hover {
   padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--ink-2);
   text-decoration: none;
   transition: background 150ms ease, border-color 150ms ease;
@@ -195,7 +219,7 @@ h1 {
   margin: 0 0 22px;
   font-family: var(--serif);
   font-weight: 420;
-  font-size: clamp(43px, 5.6vw, 72px);
+  font-size: clamp(46px, 5.8vw, 76px);
   line-height: 1.0;
   letter-spacing: -0.035em;
   text-wrap: balance;
@@ -208,9 +232,9 @@ h1 em {
 
 .lede {
   margin: 0 0 28px;
-  max-width: 54ch;
-  font-size: 14.5px;
-  line-height: 1.65;
+  max-width: 52ch;
+  font-size: 17.5px;
+  line-height: 1.6;
   color: var(--muted);
 }
 
@@ -226,10 +250,10 @@ h1 em {
   align-items: center;
   justify-content: center;
   gap: 9px;
-  height: 42px;
-  padding: 0 17px;
+  height: 44px;
+  padding: 0 18px;
   border-radius: 10px;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
   text-decoration: none;
   border: 1px solid transparent;
@@ -261,13 +285,13 @@ h1 em {
 
 .btn-arrow {
   font-family: var(--sans);
-  font-size: 13px;
+  font-size: 14px;
   opacity: .75;
 }
 
 .cta-note {
   margin: 14px 0 0;
-  font-size: 10.5px;
+  font-size: 12.5px;
   color: var(--faint);
   letter-spacing: .01em;
 }
@@ -311,7 +335,7 @@ h1 em {
 
 .shot-url {
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 9.5px;
   color: var(--faint);
   background: var(--card);
   border: 1px solid var(--line-soft);
@@ -332,7 +356,7 @@ h1 em {
 
 .shot-title {
   font-family: var(--serif);
-  font-size: 21px;
+  font-size: 22px;
   font-weight: 460;
   line-height: 1.05;
   letter-spacing: -0.02em;
@@ -341,7 +365,7 @@ h1 em {
 }
 
 .shot-meta {
-  font-size: 7px;
+  font-size: 8px;
   letter-spacing: .09em;
   text-transform: uppercase;
   color: var(--faint);
@@ -372,7 +396,7 @@ h1 em {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 7px;
+  font-size: 8px;
   letter-spacing: .12em;
   text-transform: uppercase;
   color: var(--faint);
@@ -401,7 +425,7 @@ h1 em {
   align-items: center;
   gap: 4px;
   font-family: var(--serif);
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: -0.01em;
   color: var(--ink);
 }
@@ -420,7 +444,7 @@ h1 em {
   align-items: center;
   justify-content: center;
   font-family: var(--serif);
-  font-size: 9px;
+  font-size: 10px;
   line-height: 1;
   padding-top: 1px;
 }
@@ -442,7 +466,7 @@ h1 em {
 
 .shot-strip-title {
   display: block;
-  font-size: 6.5px;
+  font-size: 8px;
   font-weight: 600;
   color: var(--ink-2);
   white-space: nowrap;
@@ -453,7 +477,7 @@ h1 em {
 .shot-strip-domain {
   display: block;
   margin-top: 1px;
-  font-size: 6px;
+  font-size: 7.5px;
   color: var(--faint);
 }
 
@@ -464,7 +488,7 @@ h1 em {
 }
 
 .shot-chips span {
-  font-size: 6.5px;
+  font-size: 8px;
   line-height: 1;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -494,7 +518,7 @@ h1 em {
   color: var(--paper);
   border-radius: 7px 7px 2px 7px;
   padding: 4px 6px;
-  font-size: 7px;
+  font-size: 8.5px;
   line-height: 1.4;
 }
 
@@ -515,14 +539,14 @@ h1 em {
   justify-content: center;
   padding-top: 1px;
   font-family: var(--serif);
-  font-size: 7px;
+  font-size: 8.5px;
   line-height: 1;
 }
 
 .shot-assistant p {
   margin: 0;
   font-family: var(--serif);
-  font-size: 8px;
+  font-size: 9.5px;
   line-height: 1.45;
   color: var(--ink-2);
 }
@@ -536,7 +560,7 @@ h1 em {
   background: var(--card);
   border-radius: 5px;
   padding: 3px 5px;
-  font-size: 6.5px;
+  font-size: 8px;
   color: var(--muted);
 }
 
@@ -555,7 +579,7 @@ h1 em {
   border-radius: 7px;
   background: var(--card);
   padding: 5px 4px 5px 7px;
-  font-size: 7px;
+  font-size: 8.5px;
   color: var(--faint);
   display: flex;
   align-items: center;
@@ -570,7 +594,7 @@ h1 em {
   border-radius: 50%;
   background: var(--ink);
   color: var(--paper);
-  font-size: 7px;
+  font-size: 8.5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -589,7 +613,7 @@ h1 em {
   margin: 0 0 28px;
   font-family: var(--serif);
   font-weight: 430;
-  font-size: clamp(31px, 3.6vw, 43px);
+  font-size: clamp(34px, 3.8vw, 46px);
   line-height: 1.06;
   letter-spacing: -0.025em;
 }
@@ -628,16 +652,16 @@ h1 em {
 .feature h3 {
   margin: 0 0 6px;
   font-family: var(--serif);
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 480;
   letter-spacing: -0.012em;
 }
 
 .feature p {
   margin: 0;
-  max-width: 44ch;
-  font-size: 12px;
-  line-height: 1.6;
+  max-width: 46ch;
+  font-size: 15px;
+  line-height: 1.65;
   color: var(--muted);
 }
 
@@ -662,17 +686,17 @@ h1 em {
 .model h3 {
   margin: 0 0 9px;
   font-family: var(--serif);
-  font-size: 24px;
+  font-size: 27px;
   font-weight: 460;
   letter-spacing: -0.015em;
 }
 
 .model p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 15px;
   line-height: 1.65;
   color: var(--muted);
-  max-width: 48ch;
+  max-width: 50ch;
 }
 
 .model strong {
@@ -692,13 +716,13 @@ h1 em {
   align-items: baseline;
   flex-wrap: wrap;
   gap: 9px;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--faint);
 }
 
 .model-close .serif {
   font-family: var(--serif);
-  font-size: 17px;
+  font-size: 19px;
   color: var(--ink);
   letter-spacing: -0.01em;
 }
@@ -729,8 +753,8 @@ h1 em {
 
 .step-num {
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   margin-top: 1px;
   border: 1px solid var(--line);
   border-radius: 50%;
@@ -738,22 +762,22 @@ h1 em {
   align-items: center;
   justify-content: center;
   font-family: var(--serif);
-  font-size: 12px;
+  font-size: 14px;
   color: var(--ink-2);
 }
 
 .step-title {
   margin: 0 0 2px;
-  font-size: 12.5px;
+  font-size: 15.5px;
   font-weight: 600;
   color: var(--ink-2);
 }
 
 .step-body {
   margin: 0;
-  max-width: 52ch;
-  font-size: 11.5px;
-  line-height: 1.55;
+  max-width: 54ch;
+  font-size: 14.5px;
+  line-height: 1.6;
   color: var(--muted);
 }
 
@@ -774,7 +798,7 @@ h1 em {
 
 kbd {
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 11px;
   border: 1px solid var(--line);
   border-bottom-width: 2px;
   border-radius: 4px;
@@ -786,7 +810,7 @@ kbd {
 
 .browser-note {
   margin: 24px 0 0;
-  font-size: 10.5px;
+  font-size: 13px;
   color: var(--faint);
   max-width: 46ch;
 }
@@ -813,7 +837,7 @@ kbd {
   gap: 7px;
   margin: 0 0 17px;
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 11.5px;
   letter-spacing: .01em;
   color: var(--faint);
 }
@@ -831,7 +855,7 @@ kbd {
 
 .download-note {
   margin: 10px 0 0;
-  font-size: 10px;
+  font-size: 12.5px;
   line-height: 1.5;
   color: var(--faint);
 }
@@ -844,7 +868,7 @@ kbd {
 
 .download-key {
   margin: 0;
-  font-size: 10.5px;
+  font-size: 13px;
   color: var(--muted);
 }
 
@@ -876,7 +900,7 @@ kbd {
   max-width: 18ch;
   font-family: var(--serif);
   font-weight: 420;
-  font-size: clamp(31px, 4.4vw, 50px);
+  font-size: clamp(34px, 4.6vw, 54px);
   line-height: 1.05;
   letter-spacing: -0.028em;
 }
@@ -904,15 +928,15 @@ kbd {
 .privacy-num {
   flex: none;
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 11px;
   color: #a9a49c;
   padding-top: 3px;
 }
 
 .privacy-item p {
   margin: 0;
-  max-width: 34ch;
-  font-size: 11.5px;
+  max-width: 36ch;
+  font-size: 15px;
   line-height: 1.6;
   color: #bdb8b0;
 }
@@ -942,7 +966,7 @@ kbd {
   align-items: center;
   justify-content: space-between;
   gap: 18px;
-  font-size: 10.5px;
+  font-size: 13px;
   color: var(--faint);
 }
 
@@ -1045,6 +1069,12 @@ kbd {
 @media (max-width: 560px) {
   .site-head {
     padding: 18px 18px 6px;
+    gap: 10px;
+  }
+
+  .head-link {
+    padding: 0 6px;
+    font-size: 13px;
   }
 
   .github span {
@@ -1062,7 +1092,7 @@ kbd {
   }
 
   h1 {
-    font-size: clamp(38px, 11.2vw, 50px);
+    font-size: clamp(40px, 11.6vw, 54px);
     letter-spacing: -0.03em;
   }
 
